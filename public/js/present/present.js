@@ -34,7 +34,8 @@ export function isAutoItem(item) {
 
 /**
  * The deck (see GET /api/orgs/:orgId/setlists/:id/slides) as one flat list of slides.
- * Each song gets a title slide first. Slides: { id, itemIndex, kind, title, label, lines, startMs?, attribution? }
+ * Each song gets a title slide first. Slides: { id, itemIndex, kind, title, label, lines, startMs?, attribution?, sub?, roman? }
+ * (roman: a Nepali song shown in both scripts, each line's Roman form, drawn beneath it)
  */
 export function flattenDeck(deck) {
   const items = Array.isArray(deck?.items) ? deck.items : [];
@@ -47,8 +48,11 @@ export function flattenDeck(deck) {
     if (item?.kind === 'song') {
       // A song from the church's numbered hymnal says so under its title (spec 5.8).
       const hymn = Number(item.hymnNumber) > 0 ? { sub: t('prHymnNumber', { n: Math.floor(Number(item.hymnNumber)) }) } : {};
-      out.push({ id: `${itemId}:title`, itemIndex, kind: 'title', title, label: title, lines: [title], startMs: 0, ...hymn });
-      list.forEach((s, n) => out.push({ ...base(s, n), kind: 'song', label: sectionName(s.label), lines: strLines(s.lines), startMs: num(s.startMs) }));
+      // Nepali words shown in both scripts: each line has its Roman line beneath.
+      const titleRoman = str(item.titleRoman) ? { roman: [str(item.titleRoman)] } : {};
+      out.push({ id: `${itemId}:title`, itemIndex, kind: 'title', title, label: title, lines: [title], startMs: 0, ...hymn, ...titleRoman });
+      list.forEach((s, n) => out.push({ ...base(s, n), kind: 'song', label: sectionName(s.label), lines: strLines(s.lines), startMs: num(s.startMs),
+        ...(Array.isArray(s.roman) ? { roman: strLines(s.roman) } : {}) }));
     } else if (item?.kind === 'scripture') {
       list.forEach((s, n) => out.push({ ...base(s, n), kind: 'scripture', label: str(s.label) || title, lines: strLines(s.lines), attribution: str(s.attribution) }));
     } else if (item?.kind === 'text') {
@@ -383,7 +387,7 @@ class Session {
 
   post(msg) { try { this.channel?.postMessage(msg); } catch { /* closed */ } }
   sendDeck() {
-    const slides = this.slides.map(({ kind, title, label, lines, attribution }) => ({ kind, title, label, lines, attribution }));
+    const slides = this.slides.map(({ kind, title, label, lines, attribution, sub, roman }) => ({ kind, title, label, lines, attribution, sub, roman }));
     this.post({ type: 'deck', slides, index: this.index, placed: this.placed });
   }
   setPlaced(placed) { this.placed = placed; if (this.alive) this.sendDeck(); }

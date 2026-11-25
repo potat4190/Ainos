@@ -9,6 +9,8 @@ import { parseLyrics } from './lyrics-parse.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { openPresentDialog } from './present/present.js';
 import { forgetSyncTargets } from './tapsync.js';
+import { getScript, scriptSwitch } from './hymnbook.js';
+import { romanize, hasDevanagari, SCRIPTS } from './translit.js';
 
 const CHURCH_DEMO = 'church-demo';
 const isChurchDemo = (app) => app?.me?.username?.toLowerCase() === CHURCH_DEMO;
@@ -97,25 +99,74 @@ function field(label, control) {
 /** A 16:9 slide thumbnail. */
 function slideThumb(slide, n, { kind = 'song', caption = '' } = {}) {
   const lines = slide.lines || [];
-  const chars = lines.join(' ').length;
+  const roman = Array.isArray(slide.roman) ? slide.roman : null; // Nepali words with Roman beneath (script "both")
+  const chars = lines.join(' ').length + (roman ? roman.join(' ').length : 0);
   const size = chars < 70 ? 'fs-l' : chars < 150 ? 'fs-m' : 'fs-s';
   return h('figure', { class: `ch-slide kind-${kind}` },
     h('div', { class: `ch-screen ${size}` },
-      lines.length ? h('div', { class: 'st-lines' }, lines.map((l) => h('div', {}, l))) : null,
+      lines.length ? h('div', { class: 'st-lines' }, lines.map((l, i) => h('div', {}, l,
+        roman?.[i] && roman[i] !== l ? h('span', { class: 'st-roman', lang: 'ne-Latn' }, roman[i]) : null))) : null,
       slide.attribution ? h('div', { class: 'st-sub' }, slide.attribution) : null),
     h('figcaption', {}, h('span', { class: 'ch-slide-label' }, caption), h('span', { class: 'ch-slide-no' }, num(n))));
 }
 
-/** Pick a song (global hymns + this church's songs). */
-async function pickSong(orgId, onPick) {
-  const songs = await api.get(orgUrl(orgId, '/songs'));
-  // With a numbered hymnal picked, typing 123 or १२३ finds hymn 123 (spec 5.8).
+/**
+ * Pick a song (global hymns + this church's songs), or a hymn from a hymnbook
+ * by number or title with the script its words show in on the slides (spec 5.8).
+ * onPick({ id, title, script }): script is null for a song picked from the list.
+ */
+async function pickSong(org, onPick) {
+  const [songs, hymnals] = await Promise.all([
+    api.get(orgUrl(org.id, '/songs')),
+    api.get(orgUrl(org.id, '/hymnals')).catch(() => []),
+  ]);
+  let dlg;
+  const pick = (s) => { dlg.close(); onPick(s); };
+  const songsPane = songList(songs, (s) => pick({ id: s.id, title: s.title, script: null }));
+  const intro = h('p', { class: 'muted small ch-modal-intro' }, t('chPickSongSub'));
+  if (!hymnals.length) {
+    dlg = openDialog({ title: t('chAddSong'), body: [intro, songsPane.el] });
+    songsPane.focus();
+    return;
+  }
+  const bookPane = hymnPicker(org, hymnals, pick);
+  const panes = { hymnbook: bookPane, songs: songsPane };
+  const tabs = {};
+  const show = (name) => {
+    for (const [k, p] of Object.entries(panes)) {
+      p.el.hidden = k !== name;
+      tabs[k].setAttribute('aria-selected', String(k === name));
+      tabs[k].classList.toggle('active', k === name);
+      tabs[k].tabIndex = k === name ? 0 : -1;
+    }
+    panes[name].focus();
+  };
+  for (const [k, key] of [['hymnbook', 'chFromHymnbook'], ['songs', 'chFromSongs']]) {
+    tabs[k] = h('button', { type: 'button', role: 'tab', class: 'chip', id: `ch-pick-tab-${k}`, 'aria-controls': `ch-pick-pane-${k}`, onclick: () => show(k) }, t(key));
+    panes[k].el.id = `ch-pick-pane-${k}`;
+    panes[k].el.setAttribute('role', 'tabpanel');
+    panes[k].el.setAttribute('aria-labelledby', `ch-pick-tab-${k}`);
+  }
+  const tablist = h('div', { class: 'chips ch-pick-tabs', role: 'tablist', 'aria-label': t('chAddSong') }, tabs.hymnbook, tabs.songs);
+  // Arrow keys move between the two tabs.
+  tablist.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const name = tabs.hymnbook.getAttribute('aria-selected') === 'true' ? 'songs' : 'hymnbook';
+    show(name);
+    tabs[name].focus();
+  });
+  songsPane.el.prepend(intro);
+  dlg = openDialog({ title: t('chAddSong'), body: [tablist, bookPane.el, songsPane.el] });
+  show('hymnbook');
+}
+
+/** The Songs pane: filter, or type a hymn number when the church has picked a hymnal. */
+function songList(songs, pick) {
   const numbered = songs.some((s) => s.hymn_number);
   const ph = t(numbered ? 'chSearchSongsOrHymn' : 'chSearchSongs');
   const filter = h('input', { class: 'ch-input', type: 'search', placeholder: ph, 'aria-label': ph });
   const list = h('ul', { class: 'ch-picklist' });
-  let dlg;
-  const pick = (s) => { dlg.close(); onPick(s); };
   const render = () => {
     const q = filter.value.trim().toLowerCase();
     const n = numbered ? parseHymnNumber(q) : null;
@@ -140,9 +191,82 @@ async function pickSong(orgId, onPick) {
   });
   filter.addEventListener('input', render);
   render();
-  dlg = openDialog({ title: t('chAddSong'), body: [h('p', { class: 'muted small ch-modal-intro' }, t('chPickSongSub')), filter, list] });
-  filter.focus();
+  return { el: h('div', { class: 'ch-pick-pane' }, filter, list), focus: () => filter.focus() };
 }
+
+/**
+ * The Hymnbook pane: which hymnbook (when there are several), a number or
+ * title, and how the words show on the slides (Devanagari, Roman or both).
+ */
+function hymnPicker(org, hymnals, pick) {
+  const MAX = 100;
+  let script = getScript();
+  let book = null;
+  const first = hymnals.find((x) => x.id === org.hymnal?.id) || hymnals[0];
+  const bookSel = hymnals.length > 1
+    ? h('select', { class: 'ch-input', 'aria-label': t('chFromHymnbook') }, hymnals.map((x) => h('option', { value: x.id, selected: x.id === first.id }, x.name)))
+    : null;
+  const find = h('input', { class: 'ch-input', type: 'search', placeholder: t('hbFind'), 'aria-label': t('hbFind'), autocomplete: 'off', spellcheck: 'false' });
+  const list = h('ul', { class: 'ch-picklist' });
+  const note = h('p', { class: 'dim small ch-pick-note', role: 'status' });
+  const switchHost = h('div', { class: 'ch-pick-script' });
+
+  const matches = () => {
+    if (!book) return [];
+    const n = parseHymnNumber(find.value.trim());
+    if (n) return book.entries.filter((e) => e.number === n);
+    const f = foldTitle(find.value);
+    return f ? book.entries.filter((e) => e.key.includes(f)) : book.entries;
+  };
+  const add = (e) => pick({ id: e.song_id, title: e.title, script });
+  const render = () => {
+    clear(list);
+    if (!book) return;
+    const shown = matches();
+    for (const e of shown.slice(0, MAX)) {
+      const roman = script === 'roman' && e.roman;
+      const sub = [t('chHymnNumber', { n: num(e.number) }), script === 'both' ? e.roman : ''].filter(Boolean).join(' · ');
+      list.append(h('li', {}, h('button', { type: 'button', class: 'ch-pick', onclick: () => add(e) },
+        h('div', { class: 'ch-art ch-art-hymn' }, String(e.number)),
+        h('span', { class: 'ch-pick-main' },
+          h('span', { class: 'ch-row-title', lang: roman ? 'ne-Latn' : book.language }, roman ? e.roman : e.title),
+          h('span', { class: 'ch-row-sub' }, sub)),
+        h('span', { class: 'ch-pick-add' }, icon('plus'), t('chAdd')))));
+    }
+    note.textContent = !shown.length ? t('hbNoMatch') : shown.length > MAX ? t('hbShowing', { shown: MAX, total: shown.length }) : '';
+  };
+  const renderSwitch = () => clear(switchHost).append(
+    h('span', { class: 'ch-field-label' }, t('chHymnScript')),
+    scriptSwitch(script, (s) => { script = s; renderSwitch(); render(); }, { label: t('chHymnScript') }));
+  const load = async (id) => {
+    book = null;
+    render();
+    const b = await api.get(orgUrl(org.id, `/hymnals/${enc(id)}`));
+    book = { ...b, entries: b.entries.map((e) => {
+      const roman = hasDevanagari(e.title) ? romanize(e.title) : '';
+      return { ...e, roman, key: foldTitle(`${e.title} ${roman}`) };
+    }) };
+    render();
+  };
+  find.addEventListener('input', render);
+  // Enter adds the hymn with that number, or the only one the title matches.
+  find.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !book) return;
+    const hits = matches();
+    const hit = (parseHymnNumber(find.value) || hits.length === 1) ? hits[0] : null;
+    if (hit) { e.preventDefault(); add(hit); }
+  });
+  bookSel?.addEventListener('change', safely(() => load(bookSel.value)));
+  renderSwitch();
+  safely(() => load(first.id))();
+  const el = h('div', { class: 'ch-pick-pane' },
+    h('p', { class: 'muted small ch-modal-intro' }, t('chPickHymnSub')),
+    bookSel, find, switchHost, note, list);
+  return { el, focus: () => find.focus() };
+}
+
+/** Lowercase, accents and spaces folded, for matching a typed title. */
+const foldTitle = (s) => String(s ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 
 /** A Scripture reading by USFM reference (the server validates it). */
 function pickScripture(onPick) {
@@ -266,9 +390,10 @@ function pasteLyrics(orgId, onSaved) {
 
 const KIND_ICON = { song: 'play', scripture: 'library', text: 'queue', blank: 'nowplaying' };
 const KIND_LABEL = { song: 'chKindSong', scripture: 'chKindScripture', text: 'chKindText', blank: 'chKindBlank' };
+const SCRIPT_NAME = { devanagari: 'scriptDevanagariName', roman: 'scriptRomanName', both: 'scriptBothName' };
 const itemTitle = (it) => it.title || t(KIND_LABEL[it.kind]);
 /** What the server takes back for an item. */
-const itemBody = ({ kind, song_id, arrangement_id, source_id, usfm_ref, text }) => ({ kind, song_id, arrangement_id, source_id, usfm_ref, text });
+const itemBody = ({ kind, song_id, arrangement_id, source_id, usfm_ref, text, script }) => ({ kind, song_id, arrangement_id, source_id, usfm_ref, text, script });
 
 /** The dashboard for one setlist of one church: header, editor, slide strip. */
 async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchChange }) {
@@ -320,7 +445,16 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
   });
 
   function row(item, i, count) {
-    const sub = [t(KIND_LABEL[item.kind]), item.kind === 'song' ? item.artist : null, count ? plural('chSlides', count) : null].filter(Boolean).join(' · ');
+    // A Nepali song's words show in Devanagari, Roman letters or both (spec 5.8).
+    const nepali = item.kind === 'song' && item.nepali;
+    const script = item.script || 'devanagari';
+    const scriptSel = nepali && can('setlist.edit')
+      ? h('select', { class: 'ch-script', 'aria-label': t('chScriptFor', { title: itemTitle(item) }), title: t('chHymnScript'),
+        onchange: safely(async (e) => { await save(setlist.items.map((x, j) => (j === i ? { ...x, script: e.target.value } : x))); }) },
+      SCRIPTS.map((s) => h('option', { value: s, selected: s === script }, t(SCRIPT_NAME[s]))))
+      : null;
+    const sub = [t(KIND_LABEL[item.kind]), item.kind === 'song' ? item.artist : null, nepali && !scriptSel && script !== 'devanagari' ? t(SCRIPT_NAME[script]) : null,
+      count ? plural('chSlides', count) : null].filter(Boolean).join(' · ');
     const actions = can('setlist.edit') ? h('div', { class: 'ch-row-actions' },
       h('button', { type: 'button', class: 'icon-btn ch-up', 'data-btn': 'up', 'aria-label': t('chMoveUp'), title: t('chMoveUp'), disabled: i === 0, onclick: move(i, -1) }, icon('chevron-left')),
       h('button', { type: 'button', class: 'icon-btn ch-down', 'data-btn': 'down', 'aria-label': t('chMoveDown'), title: t('chMoveDown'), disabled: i === setlist.items.length - 1, onclick: move(i, 1) }, icon('chevron-left')),
@@ -332,7 +466,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
       h('span', { class: 'ch-num' }, num(i + 1)),
       h('div', { class: `ch-art ch-art-${item.kind === 'song' && item.org_song ? 'pasted' : item.kind}` }, icon(KIND_ICON[item.kind])),
       h('div', { class: 'ch-row-main' }, h('span', { class: 'ch-row-title' }, itemTitle(item)), h('span', { class: 'ch-row-sub' }, sub)),
-      actions);
+      scriptSel, actions);
   }
 
   async function refresh() {
@@ -369,7 +503,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
   }
 
   const addBar = can('setlist.edit') ? h('div', { class: 'ch-addbar' },
-    h('button', { type: 'button', class: 'ch-add', onclick: safely(() => pickSong(org.id, (s) => safely(() => add({ kind: 'song', song_id: s.id }, s.title))())) }, icon('play', 'icon ch-add-ic'), t('chAddSong')),
+    h('button', { type: 'button', class: 'ch-add', onclick: safely(() => pickSong(org, (s) => safely(() => add({ kind: 'song', song_id: s.id, script: s.script }, s.title))())) }, icon('play', 'icon ch-add-ic'), t('chAddSong')),
     h('button', { type: 'button', class: 'ch-add', onclick: () => pickScripture((ref) => safely(() => add({ kind: 'scripture', usfm_ref: ref }))()) }, icon('library', 'icon ch-add-ic'), t('chAddScripture')),
     h('button', { type: 'button', class: 'ch-add', onclick: () => addTextSlide((text) => safely(() => add({ kind: 'text', text }))()) }, icon('queue', 'icon ch-add-ic'), t('chAddText')),
     h('button', { type: 'button', class: 'ch-add', onclick: safely(() => add({ kind: 'blank' }, t('chKindBlank'))) }, icon('nowplaying', 'icon ch-add-ic'), t('chAddBlank')),

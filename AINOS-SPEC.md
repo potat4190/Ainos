@@ -530,8 +530,15 @@ A church can sing from a numbered hymnal, e.g. a Nepali church hymnal, once its 
 - Tables `hymnals` (id, name, language, permission_note, permission_at, org_id) and `hymnal_entries` (hymnal_id, number, song_id). A hymnal with no `permission_note` is never shown. `org_id` NULL makes it available to every church; otherwise only to that church.
 - `orgs.hymnal_id` is the hymnal the church projects from. Admins pick it on the church page (the card appears only when a permitted hymnal exists).
 - The song search accepts a hymn number: `123`, `#123`, `hymn 123`, `१२३` or `भजन १२३` (`public/js/hymn-number.js`). That song comes first, and Enter adds it ("Add by number").
-- A numbered song's title slide shows "Hymn 123" under its title.
-- Adding a hymnal's rows is an owner task after permission: insert the `hymnals` row with `permission_note` (who granted it, when, any terms), the songs and lyrics as church or global songs, then `hymnal_entries`.
+- A numbered song's title slide shows "Hymn 123" under its title (from the church's picked hymnal, else any hymnal it may use).
+- Adding a hymnal is an owner task after permission: `node scripts/import-hymnal.js <hymnal.json> [--org <churchId>] [--check]` (format in `server/hymnal-import.js`: name, language, a required `permission` note, optional stable id, and hymns as number, title, optional author and paste-format lyrics). Importing again updates it (song ids derive from hymnal id + number); `--remove <id>` takes it down with its songs. `DATABASE_URL` set = that Postgres database (production only with the owner's go-ahead).
+
+**Hymnbook (owner request, 2026-11-25).** For now the hymnbook is the Nepali hymnal only.
+- A Hymnbook page (`#/hymnbook`, sidebar and phone nav, shown only when a hymnal is visible to the listener) works like the printed book: the index with number-or-title lookup (12, १२, or part of a title in Devanagari or Roman letters; Enter opens it), one hymn per page with previous/next (also ← →), and its words in Devanagari, Roman letters or both (remembered on the device).
+- "Listen to this hymn" plays the hymn's YouTube source when it has one (always in the visible player); until then it is disabled and says "No recording yet". The owner will supply the links; they attach to the hymn's song with `POST /api/admin/youtube/import {url, song_id}`.
+- Roman letters are made from the Devanagari when shown (`public/js/translit.js`, a reading aid: long and short vowels alike, a word's last "a" dropped as spoken); none are stored.
+- In a church setlist, Add song has a Hymnbook tab: pick the hymnbook, type a number or title, choose Devanagari, Roman or both, Add. The whole hymn comes in with its sections and arrangement. Each Nepali song item in a setlist has a script choice (`setlist_items.script`: devanagari / roman / both; null = as written). With both, every slide line has its Roman line beneath it (three lines a slide instead of four), on the projector and the audience window too.
+- Routes: `GET /api/hymnals`, `GET /api/hymnals/:id`, `GET /api/hymnals/:id/hymns/:number` (signed in; global hymnals with permission, plus the listener's churches' own) and `GET /api/orgs/:orgId/hymnals/:hymnalId` (the setlist picker's index).
 
 ### 5.7 Church demo account
 

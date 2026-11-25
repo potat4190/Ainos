@@ -78,6 +78,9 @@ await call('GET', '/api/me/recent');
 await call('GET', '/api/me/stats');
 await call('GET', '/api/internals');
 await call('GET', '/api/connect/devices');
+// The hymnbook list answers (empty until a hymnal with recorded permission is imported).
+const hymnals = (await call('GET', '/api/hymnals')).json;
+check(Array.isArray(hymnals), `the hymnbook list answers (${Array.isArray(hymnals) ? hymnals.length : '?'} hymnbooks)`);
 
 // Audio: a signed range request works, an unsigned one is refused.
 const manifest = (await call('GET', `/api/tracks/${track.id}/manifest`)).json;

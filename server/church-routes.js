@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { HttpError, sendJson, readJson } from './http.js';
 import { hashPassword, createSession, sessionCookie, rateLimiter, rateLimit, setSessionDemoRole } from './auth.js';
 import { audit } from './audit.js';
-import { str, usfmRef } from './validate.js';
+import { str, usfmRef, oneOf } from './validate.js';
 import { randomId, searchText } from './util.js';
 import { inList } from './store.js';
 import { referenceName } from './scripture.js';
@@ -18,7 +18,8 @@ import { requireRole, permissionsOf, effectiveRole, ROLES } from './orgs.js';
 import { assertNotDemo, resetChurchDemo, isChurchDemo, CHURCH_DEMO_USERNAME, CHURCH_DEMO_PASSWORD, DEMO_ORG_ID, DEMO_SESSION_TTL_MS } from './demo.js';
 import { parseLyrics } from '../public/js/lyrics-parse.js';
 import { songLanguage, SONG_LANGUAGES, UI_LANGUAGE } from './languages.js';
-import { visibleHymnals, orgHymnal, hymnNumbers } from './hymnals.js';
+import { visibleHymnals, orgHymnal, hymnNumbers, hymnalEntries, slideHymnNumbers } from './hymnals.js';
+import { inScript, SCRIPTS } from '../public/js/translit.js';
 
 export const LIMITS = Object.freeze({
   setlistsPerOrg: 500, itemsPerSetlist: 40, openInvitesPerOrg: 50, textChars: 500, songsPerOrg: 2000,
@@ -161,6 +162,18 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
   r.get('/api/orgs/:orgId/hymnals', auth(async ({ res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'org.view');
     sendJson(res, 200, await visibleHymnals(store, m.org_id));
+  }));
+
+  // One of those hymnals' index, for "Add song → From the hymnbook" (number or title).
+  r.get('/api/orgs/:orgId/hymnals/:hymnalId', auth(async ({ res, user, params }) => {
+    const m = await requireRole(store, user, params.orgId, 'org.view');
+    const hymnal = (await visibleHymnals(store, m.org_id)).find((x) => x.id === params.hymnalId);
+    if (!hymnal) throw notFound('Hymnal not found');
+    const entries = (await hymnalEntries(store, hymnal.id));
+    // A hymnal's own church songs are its church's; another church sees only global ones (never reached today).
+    const own = await store.all(`SELECT id FROM songs WHERE org_id IS NOT NULL AND org_id <> ? AND id IN (SELECT song_id FROM hymnal_entries WHERE hymnal_id = ?)`, [m.org_id, hymnal.id]);
+    const hidden = new Set(own.map((x) => x.id));
+    sendJson(res, 200, { id: hymnal.id, name: hymnal.name, language: hymnal.language, entries: entries.filter((e) => !hidden.has(e.song_id)) });
   }));
 
   // Members see names and roles only, within their own church (spec 5.5). Admins
@@ -324,11 +337,15 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
   /** A setlist with its items, each with a title to show. */
   async function setlistDto(orgId, id) {
     const s = await setlistRow(store, orgId, id);
-    const items = await store.all(`SELECT i.id, i.position, i.kind, i.song_id, i.arrangement_id, i.source_id, i.usfm_ref, i.text
+    const items = await store.all(`SELECT i.id, i.position, i.kind, i.song_id, i.arrangement_id, i.source_id, i.usfm_ref, i.text, i.script
       FROM setlist_items i JOIN setlists s ON s.id = i.setlist_id WHERE i.setlist_id = ? AND s.org_id = ? ORDER BY i.position`, [s.id, orgId]);
     const songIds = [...new Set(items.filter((i) => i.song_id).map((i) => i.song_id))];
     const songs = new Map(songIds.length
-      ? (await store.all(`SELECT id, title, artist, org_id FROM songs WHERE id IN (${inList(songIds)}) AND (org_id IS NULL OR org_id = ?)`, [...songIds, orgId])).map((x) => [x.id, x])
+      ? (await store.all(`SELECT id, title, artist, language, org_id FROM songs WHERE id IN (${inList(songIds)}) AND (org_id IS NULL OR org_id = ?)`, [...songIds, orgId])).map((x) => [x.id, x])
+      : []);
+    // Which songs have Nepali words, so the editor offers Devanagari / Roman / both for them.
+    const nepali = new Set(songIds.length
+      ? (await store.all(`SELECT DISTINCT song_id FROM song_sections WHERE song_id IN (${inList(songIds)}) AND language = 'ne' AND (org_id IS NULL OR org_id = ?)`, [...songIds, orgId])).map((x) => x.song_id)
       : []);
     return {
       id: s.id, name: s.name, service_date: s.service_date, updated_at: Number(s.updated_at),
@@ -337,7 +354,7 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
         const title = i.kind === 'song' ? song?.title ?? '' : i.kind === 'scripture' ? referenceName(i.usfm_ref) : i.kind === 'text' ? firstLine(i.text) : '';
         return {
           id: i.id, kind: i.kind, title, song_id: i.song_id, arrangement_id: i.arrangement_id, source_id: i.source_id, usfm_ref: i.usfm_ref, text: i.text,
-          ...(i.kind === 'song' ? { artist: song?.artist ?? '', org_song: !!song?.org_id, missing: !song } : {}),
+          ...(i.kind === 'song' ? { artist: song?.artist ?? '', org_song: !!song?.org_id, missing: !song, script: i.script ?? null, nepali: nepali.has(i.song_id) } : {}),
         };
       }),
     };
@@ -409,12 +426,14 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
       if (!it || typeof it !== 'object') throw bad(`items[${i}] must be an object`);
       const kind = it.kind;
       if (!KINDS.includes(kind)) throw bad(`items[${i}].kind must be one of: ${KINDS.join(', ')}`);
-      const row = { kind, song_id: null, arrangement_id: null, source_id: null, usfm_ref: null, text: null };
+      const row = { kind, song_id: null, arrangement_id: null, source_id: null, usfm_ref: null, text: null, script: null };
       if (kind === 'song') {
         row.song_id = optionalId(it.song_id, `items[${i}].song_id`);
         if (!row.song_id) throw bad(`items[${i}].song_id is required`);
         row.arrangement_id = optionalId(it.arrangement_id, `items[${i}].arrangement_id`);
         row.source_id = optionalId(it.source_id, `items[${i}].source_id`);
+        // Nepali words on the slides: Devanagari, Roman letters or both (null = as written).
+        row.script = it.script == null || it.script === '' ? null : oneOf(it.script, SCRIPTS, { name: `items[${i}].script` });
       } else if (kind === 'scripture') {
         row.usfm_ref = usfmRef(it.usfm_ref, { name: `items[${i}].usfm_ref` });
       } else if (kind === 'text') {
@@ -457,8 +476,8 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
       const before = (await t.get('SELECT COUNT(*) AS n FROM setlist_items WHERE setlist_id = ?', [s.id])).n;
       await t.run('DELETE FROM setlist_items WHERE setlist_id = ?', [s.id]);
       for (const [pos, x] of rows.entries()) {
-        await t.run('INSERT INTO setlist_items (id, setlist_id, position, kind, song_id, arrangement_id, source_id, usfm_ref, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          [randomId(), s.id, pos, x.kind, x.song_id, x.arrangement_id, x.source_id, x.usfm_ref, x.text]);
+        await t.run('INSERT INTO setlist_items (id, setlist_id, position, kind, song_id, arrangement_id, source_id, usfm_ref, text, script) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [randomId(), s.id, pos, x.kind, x.song_id, x.arrangement_id, x.source_id, x.usfm_ref, x.text, x.script]);
       }
       await audit(t, { orgId: m.org_id, userId: user.id, action: 'setlist.items.replace', targetType: 'setlist', targetId: s.id,
         details: { before: Number(before), after: rows.length, kinds: rows.map((x) => x.kind) } });
@@ -590,13 +609,22 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
       if (Array.isArray(list) && list.length) timings = list.map((x) => ({ ...x, ms: Number(x.ms) + Number(pick.offset_ms || 0) }));
     }
     const hymnNumber = numbers.get(song.id) ?? null;
-    return { title: song.title, hymnNumber, slides: toSlides(sections, order, { maxLines: 4, timings }), source, hasTimings: !!timings };
+    // Nepali words in the script picked for this item. With both, each line has
+    // its Roman line under it, so a slide holds fewer lines.
+    const script = lang === 'ne' ? item.script : null;
+    const slides = toSlides(sections, order, { maxLines: script === 'both' ? 3 : 4, timings }).map((s) => {
+      const shown = inScript(s.lines, script);
+      return shown.roman ? { ...s, lines: shown.lines, roman: shown.roman } : { ...s, lines: shown.lines };
+    });
+    const title = script === 'roman' ? inScript([song.title], 'roman').lines[0] : song.title;
+    const titleRoman = script === 'both' ? inScript([song.title], 'both').roman?.[0] ?? null : null;
+    return { title, ...(titleRoman ? { titleRoman } : {}), hymnNumber, script, slides, source, hasTimings: !!timings };
   }
 
   r.get('/api/orgs/:orgId/setlists/:id/slides', auth(async ({ res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'projection.run');
     const s = await setlistDto(m.org_id, params.id);
-    const numbers = await hymnNumbers(store, (await orgHymnal(store, m.org))?.id);
+    const numbers = await slideHymnNumbers(store, m.org);
     const items = [];
     for (const [i, it] of s.items.entries()) {
       const base = { id: it.id, kind: it.kind, title: it.title, slides: [], source: null, hasTimings: false };

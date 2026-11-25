@@ -12,11 +12,18 @@ const ro = typeof ResizeObserver !== 'undefined'
   : null;
 const observed = new WeakSet();
 
-const lineEls = (lines) => (Array.isArray(lines) ? lines : []).map((l) => h('div', { class: 'stage-line' }, String(l ?? '')));
+/** One element per line; with `roman` (Nepali in both scripts) each line's Roman form sits beneath it. */
+const lineEls = (lines, roman = null) => (Array.isArray(lines) ? lines : []).map((l, i) => {
+  const text = String(l ?? '');
+  const r = Array.isArray(roman) && roman[i] != null ? String(roman[i]) : '';
+  return r && r !== text
+    ? h('div', { class: 'stage-line stage-pair' }, h('span', { lang: 'ne' }, text), h('span', { class: 'stage-roman', lang: 'ne-Latn' }, r))
+    : h('div', { class: 'stage-line' }, text);
+});
 
 /**
  * Render one slide into container (any sized element). slide null or kind 'blank' = black.
- * slide: { kind: 'title'|'song'|'scripture'|'text'|'blank'|'end', title?, lines?, label?, attribution? }
+ * slide: { kind: 'title'|'song'|'scripture'|'text'|'blank'|'end', title?, lines?, label?, attribution?, sub?, roman? }
  */
 export function renderSlide(container, slide) {
   clear(container);
@@ -28,9 +35,10 @@ export function renderSlide(container, slide) {
   if (kind === 'title') {
     text = h('div', { class: 'stage-text stage-wrap' },
       h('div', { class: 'stage-line stage-title' }, slide.title || ''),
+      slide.roman?.[0] ? h('div', { class: 'stage-roman stage-title-roman', lang: 'ne-Latn' }, String(slide.roman[0])) : null,
       slide.sub ? h('div', { class: 'stage-sub' }, slide.sub) : null);
   } else if (kind === 'song') {
-    text = h('div', { class: 'stage-text' }, lineEls(slide.lines));
+    text = h('div', { class: 'stage-text' }, lineEls(slide.lines, slide.roman));
     if (slide.label) foot = h('div', { class: 'stage-foot' }, slide.label);
   } else if (kind === 'scripture') {
     text = h('div', { class: 'stage-text stage-wrap stage-scripture' }, lineEls(slide.lines));

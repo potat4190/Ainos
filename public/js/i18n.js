@@ -380,7 +380,8 @@ try {
 import listenerStrings from './strings/listener.js';
 import churchStrings from './strings/church.js';
 import presentStrings from './strings/present.js';
-for (const part of [listenerStrings, churchStrings, presentStrings]) Object.assign(STRINGS.en, part.en);
+import hymnbookStrings from './strings/hymnbook.js';
+for (const part of [listenerStrings, churchStrings, presentStrings, hymnbookStrings]) Object.assign(STRINGS.en, part.en);
 
 /** The language songs are recommended in ('en' or 'ne'). */
 export function getSongLang() {

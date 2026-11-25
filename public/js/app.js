@@ -5,12 +5,13 @@ import { Connect, deviceIdentity } from './connect.js';
 import { getSongLang, setSongLang, t, langDisplayName, translateGenre, errorText } from './i18n.js';
 import * as views from './views.js';
 import * as church from './church.js';
+import * as hymnbook from './hymnbook.js';
 import { watchUrl } from './youtube.js';
 import { lyricsButton, lyricsChurches } from './song-lyrics.js';
 
 const $ = (id) => document.getElementById(id);
-const ROUTES = ['home', 'search', 'library', 'album', 'artist', 'song', 'playlist', 'mix', 'radio', 'liked', 'genre', 'recent', 'stats', 'internals', 'docs', 'settings', 'downloads', 'church', 'setlist', 'join'];
-const VIEWS = { ...views, church: church.church, setlist: church.setlist, join: church.join };
+const ROUTES = ['home', 'search', 'library', 'album', 'artist', 'song', 'playlist', 'mix', 'radio', 'liked', 'genre', 'recent', 'stats', 'internals', 'docs', 'settings', 'downloads', 'church', 'setlist', 'join', 'hymnbook'];
+const VIEWS = { ...views, church: church.church, setlist: church.setlist, join: church.join, hymnbook: hymnbook.hymnbook };
 const KEY_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 
 class App {
@@ -115,6 +116,8 @@ class App {
     setTxt('demo-login', 'demoBtn');
     setTxt('church-demo-login', 'churchDemoBtn');
     setTxt('nav-church-text', 'navChurch');
+    setTxt('nav-hymnbook-text', 'navHymnbook');
+    setTxt('mnav-hymnbook-text', 'navHymnbook');
     setTxt('skip-link', 'skipToContent');
     setTxt('boot-text', 'loadingApp');
     setTxt('demo-hint', 'demoHint');
@@ -208,6 +211,7 @@ class App {
     this.player.connect = this.connect;
     this.connect.start();
     church.onStart(this);
+    hymnbook.onStart(this);
     lyricsChurches().then((c) => { this.canAddLyrics = c.length > 0; this.renderPlayerBar(); }, () => {});
 
     this.player.addEventListener('change', () => this.onPlayerChange());

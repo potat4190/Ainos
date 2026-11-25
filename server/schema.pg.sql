@@ -454,8 +454,16 @@ CREATE TABLE IF NOT EXISTS setlist_items (
   source_id      TEXT,
   usfm_ref       TEXT,
   text           TEXT,
+  script         TEXT CHECK (script IN ('devanagari', 'roman', 'both')),  -- a Nepali song's words: Devanagari, Roman letters or both; NULL = as written
   UNIQUE (setlist_id, position)
 );
+-- A Nepali song in a setlist is projected in Devanagari, Roman letters or both.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'setlist_items' AND column_name = 'script') THEN
+    ALTER TABLE setlist_items ADD COLUMN script TEXT CHECK (script IN ('devanagari', 'roman', 'both'));
+  END IF;
+END $$;
 
 -- The app connects as ainos_app, which can only read and write rows; this file
 -- is applied by the tables' owner. New tables need the same grant.

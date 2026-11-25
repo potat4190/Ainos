@@ -404,6 +404,7 @@ CREATE TABLE IF NOT EXISTS setlist_items (
   source_id      TEXT,
   usfm_ref       TEXT,
   text           TEXT,
+  script         TEXT CHECK (script IN ('devanagari', 'roman', 'both')),  -- a Nepali song's words: Devanagari, Roman letters or both; NULL = as written
   UNIQUE (setlist_id, position)
 );
 `;
@@ -448,6 +449,7 @@ function migrate(db) {
   if (!columns(db, 'search_index').includes('folded')) db.exec("ALTER TABLE search_index ADD COLUMN folded TEXT NOT NULL DEFAULT ''");
 
   if (!columns(db, 'orgs').includes('hymnal_id')) db.exec('ALTER TABLE orgs ADD COLUMN hymnal_id TEXT');
+  if (!columns(db, 'setlist_items').includes('script')) db.exec("ALTER TABLE setlist_items ADD COLUMN script TEXT CHECK (script IN ('devanagari', 'roman', 'both'))");
   migrateSongLanguages(db);
 }
 

@@ -62,6 +62,19 @@ Environment variables on Vercel:
 
 Keys stay on the server: none is read from `public/`, put in HTML, logged or returned by the API.
 
+### Adding a hymnal (the hymnbook)
+
+The app ships with no hymnal. Once a hymnal's publisher has given permission, load it from a JSON file (format at the top of `server/hymnal-import.js`; `test/fixtures/hymnal-sample.json` is a made-up example):
+
+```
+node scripts/import-hymnal.js nepali-hymnal.json --check   # read and check only
+node scripts/import-hymnal.js nepali-hymnal.json           # write to data/ainos.db (or AINOS_DATA)
+node scripts/import-hymnal.js nepali-hymnal.json --org <churchId>   # one church's own hymnal
+node scripts/import-hymnal.js --remove <hymnalId>          # take it down, with its songs
+```
+
+The file's `permission` note (who granted it, when, any terms) is required; the hymnal is shown only while it is set. With `DATABASE_URL` set the script writes to that Postgres database instead. Importing the same file again updates the hymnal in place (hymn numbers keep their song ids). A hymn's recording for "Listen to this hymn" is a YouTube source on its song: `POST /api/admin/youtube/import` with `{ "url": "<YouTube link>", "song_id": "<the hymn's song id>" }` as a catalog admin.
+
 ### Rotating secrets
 
 Rotate a secret when it may have leaked, and otherwise about once a year. Change it in the Vercel project settings and redeploy; secrets never go in the repo.

@@ -16,7 +16,7 @@ test('the interface has English strings only, none empty', async () => {
   assert.deepEqual(Object.keys(STRINGS), ['en']);
   for (const [k, v] of Object.entries(STRINGS.en)) assert.ok(typeof v === 'string' && v.trim(), `en.${k} is empty`);
   const fs = await import('node:fs');
-  for (const f of ['i18n.js', 'strings/listener.js', 'strings/church.js', 'strings/present.js']) {
+  for (const f of ['i18n.js', 'strings/listener.js', 'strings/church.js', 'strings/present.js', 'strings/hymnbook.js']) {
     const src = fs.readFileSync(new URL(`../public/js/${f}`, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /^\s{2}(hi|ne|zh|ja|es): \{/m, `${f} has no blocks for other interface languages`);
   }

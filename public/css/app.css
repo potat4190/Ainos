@@ -408,7 +408,7 @@ dialog h2 { margin-bottom: 16px; }
   .np-center { grid-column: 1 / -1; grid-row: 2; }
   .np-right { grid-row: 1; grid-column: 2; }
   #btn-nowplaying { display: none; }
-  .mobile-nav { display: grid; grid-area: nav; grid-template-columns: repeat(4, 1fr); background: #000; padding-bottom: env(safe-area-inset-bottom); }
+  .mobile-nav { display: grid; grid-area: nav; grid-auto-flow: column; grid-auto-columns: 1fr; background: #000; padding-bottom: env(safe-area-inset-bottom); }
   .mobile-nav a { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 11px; color: var(--text-3); }
   .mobile-nav a.active { color: var(--text); }
   .mobile-nav a:hover { text-decoration: none; }
@@ -528,3 +528,46 @@ dialog h2 { margin-bottom: 16px; }
 
 /* What a live YouTube search is doing, under the search results' top edge. */
 .live-status { margin: 0 0 16px; font-size: 13px; }
+
+/* ---- hymnbook (hymnbook.js) ---- */
+.hb-head { padding: 24px 0 8px; }
+.hb-kind { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; font-weight: 700; color: var(--text-2); }
+.hb-kind a { display: inline-flex; align-items: center; gap: 6px; color: inherit; }
+.hb-kind .icon { width: 18px; height: 18px; }
+.hb-title { font-size: clamp(26px, 4.5vw, 48px); line-height: 1.15; font-weight: 800; margin: 6px 0 4px; overflow-wrap: anywhere; }
+.hb-title-row { display: flex; align-items: center; gap: 12px; }
+.hb-title-box { flex: 1; min-width: 0; }
+.hb-title-roman { font-size: 18px; font-weight: 600; }
+.hb-page { flex: none; width: 40px; height: 40px; }
+.hb-findbar { margin: 12px 0 4px; max-width: 560px; }
+.hb-find { width: 100%; height: 48px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--text-3); background: var(--panel-2, #242424); color: var(--text); font-size: 17px; }
+.hb-find:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+.hb-findbar p { margin: 6px 4px 0; }
+.hb-note { margin: 8px 4px; min-height: 1em; }
+.hb-index { list-style: none; margin: 4px 0 24px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 12px; }
+.hb-entry { display: flex; align-items: center; gap: 14px; padding: 8px 10px; border-radius: 8px; color: var(--text); }
+.hb-entry:hover { background: var(--panel-3); text-decoration: none; }
+.hb-num { flex: none; min-width: 44px; height: 36px; padding: 0 6px; display: grid; place-items: center; border-radius: 8px; background: var(--panel-3); font-weight: 800; font-variant-numeric: tabular-nums; }
+.hb-entry-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.hb-entry-title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hb-entry-roman { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hb-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; margin: 12px 0 8px; }
+.hb-tools .chips { margin: 0; }
+.hb-listen-box { display: flex; align-items: center; gap: 10px; }
+.hb-words { max-width: 720px; padding: 8px 0 16px; }
+.hb-section { margin: 0 0 22px; }
+.hb-section-label { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); margin: 0 0 6px; }
+.hb-section.sec-C .hb-line { font-style: italic; }
+.hb-line { font-size: 21px; font-weight: 600; line-height: 1.45; margin: 0 0 4px; }
+.hb-line .hb-roman { display: block; font-size: .78em; font-weight: 500; color: var(--text-2); line-height: 1.3; margin-bottom: 6px; }
+.hb-repeat { margin: -10px 0 22px; font-style: italic; }
+.hb-shelf-title { margin: 24px 0 12px; }
+.hb-shelf { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-width: 560px; }
+.hb-book { display: flex; align-items: center; gap: 12px; padding: 14px; border-radius: 10px; background: var(--panel-2, #242424); color: var(--text); }
+.hb-book:hover { background: var(--panel-3); text-decoration: none; }
+.hb-book-name { flex: 1; font-weight: 700; }
+.empty .empty-ic { width: 40px; height: 40px; margin-bottom: 8px; }
+@media (max-width: 640px) {
+  .hb-line { font-size: 18px; }
+  .hb-index { grid-template-columns: 1fr; }
+}

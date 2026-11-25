@@ -18,6 +18,7 @@ import { toPg } from '../server/store.js';
 import { resetChurchDemo, DEMO_ORG_ID, DEMO_PLACEHOLDERS } from '../server/demo.js';
 import { importVideo, hideVideo } from '../server/youtube-import.js';
 import { thumbnailUrl } from '../server/youtube.js';
+import { importHymnal, removeHymnal, hymnSongId } from '../server/hymnal-import.js';
 
 const PGlite = await import('@electric-sql/pglite').then((m) => m.PGlite, () => null);
 const SKIP = !PGlite && 'needs npm install (@electric-sql/pglite, a dev dependency)';
@@ -361,6 +362,40 @@ test('churches on an existing database: sessions gain demo_role, invites arrive,
   ]);
   assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM users WHERE username LIKE 'church-demo-%'"), 3, 'made once');
   assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM org_invites WHERE org_id = $1', [DEMO_ORG_ID]), 0, 'invites wiped at reset');
+});
+
+test('the hymnbook on Postgres: setlist items gain their script column, and a hymnal imports, re-imports and outlives a deploy', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  // A database from before: setlist items have no script.
+  await pg.db.exec('ALTER TABLE setlist_items DROP COLUMN script');
+  await pg.db.exec(SCHEMA);
+  await pg.db.exec(SCHEMA);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_name = 'setlist_items' AND column_name = 'script'"), 1);
+  const checks = (await rows(pg, "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'setlist_items'::regclass AND contype = 'c'")).map((r) => r.def);
+  assert.ok(checks.some((d) => d.includes('script') && d.includes('roman') && d.includes('both')), checks.join('\n'));
+
+  // The import runs as the app's role, like the script with DATABASE_URL.
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  const file = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'hymnal-sample.json'), 'utf8'));
+  assert.deepEqual(await importHymnal(store, file, { now: 1 }), { id: 'sample-hymnal', name: file.name, hymns: 3, added: 3, updated: 0, removed: 0 });
+  const again = await importHymnal(store, { ...file, hymns: file.hymns.slice(0, 2) }, { now: 2 });
+  assert.deepEqual([again.added, again.updated, again.removed], [0, 2, 1]);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM hymnal_entries WHERE hymnal_id = 'sample-hymnal'"), 2);
+
+  // A deploy's catalog sync leaves the hymnal's songs alone.
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  const kept = await rows(pg, 'SELECT id FROM songs WHERE id = ANY($1) ORDER BY id', [[hymnSongId('sample-hymnal', 1), hymnSongId('sample-hymnal', 2)]]);
+  assert.equal(kept.length, 2);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM song_sections WHERE song_id = $1", [hymnSongId('sample-hymnal', 1)]), 3);
+
+  await pg.connectTo('app');
+  assert.deepEqual(await removeHymnal(pgStore(pg), 'sample-hymnal'), { id: 'sample-hymnal', name: file.name, songs: 2 });
+  await pg.connectTo('owner');
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM hymnals WHERE id = 'sample-hymnal'"), 0);
 });
 
 test('English and Nepali only, on an existing database: old languages move to English, hymnals arrive, a deploy lists church songs in other languages', { skip: SKIP }, async () => {

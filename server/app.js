@@ -28,6 +28,7 @@ import { int, usfmRef } from './validate.js';
 import { SECTION_LABEL } from './songs.js';
 import { register as registerListenerRoutes, songLyrics, langParam } from './listener-routes.js';
 import { register as registerChurchRoutes } from './church-routes.js';
+import { register as registerHymnalRoutes } from './hymnal-routes.js';
 import { SONG_LANGUAGES, songLanguage, UI_LANGUAGE } from './languages.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -326,6 +327,7 @@ export async function createApp({
   const routeCtx = { r, store, auth, catalog, scripture, youtube, youtubeDailySearchCap, adminIds, clientIp, isSecure, trustProxy, log };
   registerListenerRoutes(routeCtx);
   registerChurchRoutes(routeCtx);
+  registerHymnalRoutes(routeCtx);
 
   // ---------------- catalog ----------------
   r.get('/api/home', auth(async ({ res, user, query }) => {
