@@ -224,14 +224,14 @@ export async function createApp({
     const asked = query.get('lang');
     if (asked && !SONG_LANGUAGES.includes(asked)) throw new HttpError(400, `lang must be one of: ${SONG_LANGUAGES.join(', ')}`);
     const languages = asked ? [asked] : SONG_LANGUAGES;
-    await scriptureLimit(req, user);
+    const upstream = await scriptureLimit(req, user);
     const fallback = languages.includes(FALLBACK_SOURCE.language)
       ? { abbreviation: FALLBACK_SOURCE.abbreviation, title: FALLBACK_SOURCE.title, copyright: FALLBACK_SOURCE.copyright } : null;
     const [lists, selected] = await Promise.all([Promise.all(languages.map((l) => scripture.listVersions(l))), bibleVersionOf(user.id)]);
     const seen = new Set();
     const versions = lists.flat().filter((v) => !seen.has(v.id) && seen.add(v.id));
     // A version saved before (or not offered in these languages) isn't in this list; send its name so the picker can show it.
-    const selectedVersion = selected && !versions.some((v) => v.id === selected) ? await scripture.describeVersion(selected) : null;
+    const selectedVersion = selected && !versions.some((v) => v.id === selected) ? await scripture.describeVersion(selected, { upstream }) : null;
     const language = asked || songLanguage(user.language);
     sendJson(res, 200, {
       language, languages, versions, default: DEFAULT_VERSIONS[language] ?? null,
