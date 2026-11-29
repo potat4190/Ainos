@@ -28,9 +28,9 @@ Because the account is shared, visitors can see each other's changes until the n
 
 | Command | What it does |
 |---|---|
-| `npm start` | Start the server (`PORT`, `HOST` env vars; default `127.0.0.1:4321`; `TRUST_PROXY=1` behind an HTTPS proxy or tunnel) |
+| `npm start` | Start the server (`PORT`, `HOST` env vars; default `127.0.0.1:4321`; `AINOS_DATA` for another data folder; `TRUST_PROXY=1` behind an HTTPS proxy or tunnel) |
 | `npm run dev` | Same, restarting on file changes |
-| `npm run setup` | Regenerate the catalog from scratch (wipes `data/`) |
+| `npm run setup` | Regenerate the catalog from scratch (wipes `data/`'s database, media, art and events; with `AINOS_DATA` set, that folder's instead) |
 | `npm test` | Automated test suite: streaming, auth, events, playlists, search, multi-language recommendations, Connect, loudness meter, security, and the Postgres schema and catalog sync (after `npm install`) |
 
 To use Connect from your phone, start with `HOST=0.0.0.0 npm start` (PowerShell: `$env:HOST="0.0.0.0"; npm start`), open the printed network address, and log in with the same account.

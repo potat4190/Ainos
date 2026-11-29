@@ -436,10 +436,15 @@ function addHymns(db, { dataDir, quick, SR, insArtist, insAlbum, insTrack, insFi
   });
 }
 
+// The folder `npm run setup` regenerates: AINOS_DATA when set, as for the server
+// (server/index.js) and scripts/import-hymnal.js, else the project's data/.
+export const cliDataDir = (env = process.env) => path.resolve(env.AINOS_DATA || path.join(ROOT, 'data'));
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const quick = process.argv.includes('--quick');
-  console.log(`Generating Ainos catalog${quick ? ' (quick)' : ''}...\n`);
-  generateCatalog({ quick }).catch((err) => {
+  const dataDir = cliDataDir();
+  console.log(`Generating Ainos catalog${quick ? ' (quick)' : ''} in ${dataDir} (its database, media, art and events are replaced)...\n`);
+  generateCatalog({ dataDir, quick }).catch((err) => {
     console.error(err);
     process.exit(1);
   });
