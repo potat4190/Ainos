@@ -5,6 +5,8 @@
 //
 // File (JSON):
 //   { "name": "…", "language": "ne", "permission": "who granted it, when, terms",
+//     "credit": "the attribution shown with every hymn (who holds the words)",
+//     "license": "optional, e.g. CC BY-NC-ND 4.0", "license_url": "optional https link",
 //     "id": "optional-stable-id",
 //     "hymns": [ { "number": 1, "title": "…", "author": "optional", "lyrics": "पद १\n…\n\nटेक\n…" } ] }
 // "lyrics" is paste text, read by the same parser as a church's pasted lyrics
@@ -37,6 +39,14 @@ export class HymnalFileError extends Error {
   }
 }
 
+/** An https link (the license's), or a problem recorded and null. */
+function httpsLink(value, problems) {
+  let url = null;
+  try { url = typeof value === 'string' && value.length <= 300 ? new URL(value) : null; } catch { url = null; }
+  if (!url || url.protocol !== 'https:' || url.username || url.password) { problems.push('license_url: an https:// link, at most 300 characters'); return null; }
+  return url.href;
+}
+
 /** A string through validate.js's str(), or a problem recorded and null. */
 function text(value, opts, problems, where) {
   try { return str(value, opts); } catch (err) { problems.push(`${where}: ${err.message}`); return null; }
@@ -44,7 +54,7 @@ function text(value, opts, problems, where) {
 
 /**
  * Check a hymnal file's contents without touching the database.
- * → { hymnal: { id?, name, language, permission }, hymns: [{ number, title, author, sections, arrangement }], problems: [] }
+ * → { hymnal: { id?, name, language, permission, credit, license, licenseUrl }, hymns: [{ number, title, author, sections, arrangement }], problems: [] }
  */
 export function checkHymnal(data, { orgId = null } = {}) {
   const problems = [];
@@ -53,6 +63,12 @@ export function checkHymnal(data, { orgId = null } = {}) {
   const language = data.language == null ? 'ne' : data.language;
   if (!SONG_LANGUAGES.includes(language)) problems.push(`language: must be one of ${SONG_LANGUAGES.join(', ')}`);
   const permission = text(data.permission, { name: 'permission', min: 1, max: 1000, multiline: true }, problems, 'permission (who gave permission to use this hymnal, when, and any terms)');
+  // Shown under every hymn and on its title slide (e.g. a Creative Commons
+  // license's required attribution), so a hymnal can't go in without it.
+  const credit = text(data.credit, { name: 'credit', min: 1, max: 300 }, problems, 'credit (the line shown with every hymn: who holds the words, e.g. the copyright notice)');
+  const license = data.license == null || data.license === '' ? null : text(data.license, { name: 'license', max: 60 }, problems, 'license');
+  const licenseUrl = data.license_url == null || data.license_url === '' ? null : httpsLink(data.license_url, problems);
+  if (licenseUrl && !license && !problems.some((p) => p.startsWith('license'))) problems.push('license: name the license that license_url links to');
   if (data.id != null && !(typeof data.id === 'string' && ID.test(data.id))) problems.push('id: letters, digits, - and _ only, at most 64');
   const id = typeof data.id === 'string' && ID.test(data.id) ? data.id : name ? derivedId(`hymnal:${orgId ?? ''}:${name}`) : null;
 
@@ -85,7 +101,7 @@ export function checkHymnal(data, { orgId = null } = {}) {
     if (problems.length > before) continue;
     hymns.push({ number, title, author, sections: sections.map((s) => ({ label: s.label, lines: s.lines })), arrangement });
   }
-  return { hymnal: { id, name, language, permission }, hymns, problems };
+  return { hymnal: { id, name, language, permission, credit, license, licenseUrl }, hymns, problems };
 }
 
 /**
@@ -104,10 +120,11 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
     const existing = await t.get('SELECT id, org_id FROM hymnals WHERE id = ?', [hymnal.id]);
     if (existing && existing.org_id !== orgId) throw new HymnalFileError([`Hymnal ${hymnal.id} belongs to ${existing.org_id ? 'a church' : 'every church'}; import it the same way, or give the file another id`]);
     if (existing) {
-      await t.run('UPDATE hymnals SET name = ?, language = ?, permission_note = ?, permission_at = ? WHERE id = ?', [hymnal.name, hymnal.language, hymnal.permission, now, hymnal.id]);
+      await t.run('UPDATE hymnals SET name = ?, language = ?, permission_note = ?, permission_at = ?, credit = ?, license = ?, license_url = ? WHERE id = ?',
+        [hymnal.name, hymnal.language, hymnal.permission, now, hymnal.credit, hymnal.license, hymnal.licenseUrl, hymnal.id]);
     } else {
-      await t.run('INSERT INTO hymnals (id, name, language, permission_note, permission_at, org_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)',
-        [hymnal.id, hymnal.name, hymnal.language, hymnal.permission, now, orgId, now]);
+      await t.run('INSERT INTO hymnals (id, name, language, permission_note, permission_at, credit, license, license_url, org_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)',
+        [hymnal.id, hymnal.name, hymnal.language, hymnal.permission, now, hymnal.credit, hymnal.license, hymnal.licenseUrl, orgId, now]);
     }
 
     // Numbers no longer in the file go, with the songs this hymnal made for them.
@@ -147,7 +164,7 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
       await t.run('INSERT INTO hymnal_entries (hymnal_id, number, song_id) VALUES (?, ?, ?)', [hymnal.id, h.number, songId]);
     }
     await audit(t, { orgId, action: 'hymnal.import', targetType: 'hymnal', targetId: hymnal.id,
-      details: { name: hymnal.name, hymns: hymns.length, added, updated, removed }, now });
+      details: { name: hymnal.name, license: hymnal.license, hymns: hymns.length, added, updated, removed }, now });
   });
   return { id: hymnal.id, name: hymnal.name, hymns: hymns.length, added, updated, removed };
 }

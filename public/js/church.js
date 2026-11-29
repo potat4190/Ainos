@@ -9,7 +9,7 @@ import { parseLyrics } from './lyrics-parse.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { openPresentDialog } from './present/present.js';
 import { forgetSyncTargets } from './tapsync.js';
-import { getScript, scriptSwitch } from './hymnbook.js';
+import { getScript, scriptSwitch, creditLine } from './hymnbook.js';
 import { romanize, hasDevanagari, SCRIPTS } from './translit.js';
 
 const CHURCH_DEMO = 'church-demo';
@@ -210,6 +210,7 @@ function hymnPicker(org, hymnals, pick) {
   const list = h('ul', { class: 'ch-picklist' });
   const note = h('p', { class: 'dim small ch-pick-note', role: 'status' });
   const switchHost = h('div', { class: 'ch-pick-script' });
+  const creditHost = h('div', { class: 'ch-pick-credit' });
 
   const matches = () => {
     if (!book) return [];
@@ -246,6 +247,7 @@ function hymnPicker(org, hymnals, pick) {
       const roman = hasDevanagari(e.title) ? romanize(e.title) : '';
       return { ...e, roman, key: foldTitle(`${e.title} ${roman}`) };
     }) };
+    clear(creditHost).append(creditLine(book.credit, 'ch-credit') || '');
     render();
   };
   find.addEventListener('input', render);
@@ -261,7 +263,7 @@ function hymnPicker(org, hymnals, pick) {
   safely(() => load(first.id))();
   const el = h('div', { class: 'ch-pick-pane' },
     h('p', { class: 'muted small ch-modal-intro' }, t('chPickHymnSub')),
-    bookSel, find, switchHost, note, list);
+    bookSel, find, switchHost, note, list, creditHost);
   return { el, focus: () => find.focus() };
 }
 
@@ -495,6 +497,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
       if (!item.slides.length) return;
       strip.append(h('div', { class: 'ch-group' },
         h('div', { class: 'ch-group-head' }, h('span', { class: 'ch-num' }, num(i + 1)), item.title || t(KIND_LABEL[item.kind])),
+        creditLine(item.credit, 'ch-credit'),
         h('div', { class: 'ch-thumbs' }, item.slides.map((s) => slideThumb(s, ++n, {
           kind: item.kind, caption: item.kind === 'song' ? sectionName(s.label) : t(KIND_LABEL[item.kind]),
         })))));

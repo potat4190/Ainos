@@ -146,3 +146,5 @@ body:has(.pr-overlay) .toasts { bottom: 24px; }
 .stage-pair > span { display: block; }
 .stage-roman { font-size: .64em; font-weight: 500; color: #c9c9c9; line-height: 1.15; margin: .04em 0 .32em; }
 .stage-title-roman { font-size: .5em; margin-top: .3em; }
+/* A hymnal's credit on its title slide wraps rather than being cut short. */
+.stage[data-kind="title"] .stage-foot { white-space: normal; text-wrap: balance; letter-spacing: .01em; font-weight: 500; }

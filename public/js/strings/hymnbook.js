@@ -27,6 +27,12 @@ export default {
     scriptRomanName: 'Roman letters',
     scriptBothName: 'Devanagari and Roman',
     hbRepeat: '{section} again',
+    // The hymnal's credit and license (e.g. Creative Commons attribution), and
+    // a note that Roman letters are spelled out by Ainos, not part of the source.
+    hbCredit: 'Credit',
+    hbLicenseLink: '{license} (opens the license)',
+    hbRomanNote: 'Roman letters are spelled out by Ainos from the Devanagari; the words are unchanged.',
+    prRomanNote: 'Roman letters by Ainos',
     // Adding a hymn to a setlist (church page)
     chFromSongs: 'Songs',
     chFromHymnbook: 'Hymnbook',

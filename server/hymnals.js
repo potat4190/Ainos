@@ -3,6 +3,8 @@
 // no hymnal content: a hymnal is added only after its publisher gives
 // permission, and stays hidden until permission_note records that permission.
 
+import { inList } from './store.js';
+
 /** SQL condition: hymnal h is usable by the church bound to the next parameter. */
 const VISIBLE = "h.permission_note IS NOT NULL AND trim(h.permission_note) <> '' AND (h.org_id IS NULL OR h.org_id = ?)";
 
@@ -32,7 +34,7 @@ export async function hymnNumbers(store, hymnalId) {
 
 /** SQL condition: hymnal h is usable by a user who belongs to these churches. */
 function visibleTo(orgIds) {
-  const orgs = orgIds.length ? ` OR h.org_id IN (${orgIds.map(() => '?').join(', ')})` : '';
+  const orgs = orgIds.length ? ` OR h.org_id IN (${inList(orgIds)})` : '';
   return { sql: `h.permission_note IS NOT NULL AND trim(h.permission_note) <> '' AND (h.org_id IS NULL${orgs})`, params: orgIds };
 }
 
@@ -45,12 +47,19 @@ export async function userHymnals(store, orgIds) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/**
+ * The attribution shown with a hymnal's hymns (its credit line and license,
+ * e.g. a Creative Commons license's required notice), or null without one.
+ * → { text, license, url }
+ */
+export const hymnalCredit = (row) => (row?.credit ? { text: row.credit, license: row.license || null, url: row.license_url || null } : null);
+
 /** One hymnal a listener may open, or null. */
 export async function userHymnal(store, orgIds, hymnalId) {
   if (typeof hymnalId !== 'string' || !hymnalId || hymnalId.length > 64) return null;
   const v = visibleTo(orgIds);
-  const row = await store.get(`SELECT h.id, h.name, h.language FROM hymnals h WHERE h.id = ? AND ${v.sql}`, [hymnalId, ...v.params]);
-  return row ? { id: row.id, name: row.name, language: row.language } : null;
+  const row = await store.get(`SELECT h.id, h.name, h.language, h.credit, h.license, h.license_url FROM hymnals h WHERE h.id = ? AND ${v.sql}`, [hymnalId, ...v.params]);
+  return row ? { id: row.id, name: row.name, language: row.language, credit: hymnalCredit(row) } : null;
 }
 
 /** A hymnal's hymns in number order: [{ number, song_id, title }]. */
@@ -61,16 +70,19 @@ export async function hymnalEntries(store, hymnalId) {
 }
 
 /**
- * Hymn numbers for a church's slides: its picked hymnal first, then any other
- * hymnal it may use (by name), so a hymn added from the hymnbook says "Hymn 12"
- * even before the church picks a hymnal.
+ * Each hymn's number and its hymnal's credit, for a church's slides: its picked
+ * hymnal first, then any other hymnal it may use (by name), so a hymn added
+ * from the hymnbook says "Hymn 12" and carries its credit even before the
+ * church picks a hymnal. → Map song id → { number, credit }
  */
-export async function slideHymnNumbers(store, org) {
+export async function slideHymns(store, org) {
   const picked = await orgHymnal(store, org);
-  const out = await hymnNumbers(store, picked?.id);
-  for (const h of await visibleHymnals(store, org.id)) {
-    if (h.id === picked?.id) continue;
-    for (const [songId, n] of await hymnNumbers(store, h.id)) if (!out.has(songId)) out.set(songId, n);
+  const hymnals = (await visibleHymnals(store, org.id)).sort((a, b) => Number(b.id === picked?.id) - Number(a.id === picked?.id));
+  const out = new Map();
+  for (const h of hymnals) {
+    const row = await store.get('SELECT credit, license, license_url FROM hymnals WHERE id = ?', [h.id]);
+    const credit = hymnalCredit(row);
+    for (const [songId, number] of await hymnNumbers(store, h.id)) if (!out.has(songId)) out.set(songId, { number, credit });
   }
   return out;
 }

@@ -368,11 +368,12 @@ test('the hymnbook on Postgres: setlist items gain their script column, and a hy
   const pg = await newDatabase();
   await seed(pg, full);
   await pg.connectTo('owner');
-  // A database from before: setlist items have no script.
-  await pg.db.exec('ALTER TABLE setlist_items DROP COLUMN script');
+  // A database from before: setlist items have no script, hymnals no credit.
+  await pg.db.exec('ALTER TABLE setlist_items DROP COLUMN script; ALTER TABLE hymnals DROP COLUMN credit, DROP COLUMN license, DROP COLUMN license_url');
   await pg.db.exec(SCHEMA);
   await pg.db.exec(SCHEMA);
   assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_name = 'setlist_items' AND column_name = 'script'"), 1);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_name = 'hymnals' AND column_name IN ('credit', 'license', 'license_url')"), 3);
   const checks = (await rows(pg, "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'setlist_items'::regclass AND contype = 'c'")).map((r) => r.def);
   assert.ok(checks.some((d) => d.includes('script') && d.includes('roman') && d.includes('both')), checks.join('\n'));
 
@@ -384,6 +385,8 @@ test('the hymnbook on Postgres: setlist items gain their script column, and a hy
   const again = await importHymnal(store, { ...file, hymns: file.hymns.slice(0, 2) }, { now: 2 });
   assert.deepEqual([again.added, again.updated, again.removed], [0, 2, 1]);
   assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM hymnal_entries WHERE hymnal_id = 'sample-hymnal'"), 2);
+  assert.deepEqual((await rows(pg, "SELECT credit, license, license_url FROM hymnals WHERE id = 'sample-hymnal'"))[0],
+    { credit: file.credit, license: file.license, license_url: file.license_url });
 
   // A deploy's catalog sync leaves the hymnal's songs alone.
   await seed(pg, full);

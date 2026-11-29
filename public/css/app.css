@@ -571,3 +571,8 @@ dialog h2 { margin-bottom: 16px; }
   .hb-line { font-size: 18px; }
   .hb-index { grid-template-columns: 1fr; }
 }
+.hb-foot { max-width: 720px; margin: 4px 0 12px; padding-top: 12px; border-top: 1px solid var(--line, #2a2a2a); }
+.hb-foot p { margin: 0 0 6px; }
+.hb-credit { margin: 8px 0 16px; }
+.hb-credit a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.hb-credit a:hover { color: var(--text); }

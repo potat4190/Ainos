@@ -44,6 +44,19 @@ export function scriptSwitch(current, onChange, { label = t('hbScript') } = {}) 
     }, t(SCRIPT_LABEL[s]))));
 }
 
+/**
+ * A hymnal's credit: its text, then its license, linked when it has a link
+ * (a Creative Commons license asks for both wherever the words are shown).
+ * credit: { text, license, url } from the server, or null.
+ */
+export function creditLine(credit, cls = 'hb-credit') {
+  if (!credit?.text) return null;
+  const license = !credit.license ? null : credit.url
+    ? h('a', { href: credit.url, target: '_blank', rel: 'license noopener noreferrer', 'aria-label': t('hbLicenseLink', { license: credit.license }) }, credit.license)
+    : credit.license;
+  return h('p', { class: `${cls} dim small` }, h('span', { class: 'sr-only' }, `${t('hbCredit')}: `), credit.text, license ? [' · ', license] : null);
+}
+
 /** One line of words in the chosen script: an element per line, Roman under Devanagari for both. */
 function wordLines(lines, script) {
   return lines.map((line) => {
@@ -124,7 +137,7 @@ async function index(el, hymnalId, params) {
       h('h1', { class: 'hb-title', lang: book.language }, book.name),
       h('div', { class: 'dim small' }, entries.length === 1 ? t('hbHymn1') : t('hbHymns', { n: entries.length }))),
     h('div', { class: 'hb-findbar' }, find, h('p', { class: 'dim small' }, t('hbFindHelp'))),
-    note, list);
+    note, list, creditLine(book.credit));
   render();
   queueMicrotask(() => find.focus({ preventScroll: true }));
 }
@@ -160,7 +173,11 @@ async function hymn(el, hymnalId, number, app) {
   const titleSub = h('div', { class: 'hb-title-roman dim', lang: 'ne-Latn' });
   const words = h('div', { class: 'hb-words' });
   const switchHost = h('div');
+  // Roman letters are Ainos's spelling of the words, so the page says so.
+  const romanNote = h('p', { class: 'hb-roman-note dim small', lang: 'en' }, t('hbRomanNote'));
+  const hasNepali = hasDevanagari(d.song.title) || [...byLabel.values()].some((s) => s.lines.some(hasDevanagari));
   const render = () => {
+    romanNote.hidden = script === 'devanagari' || !hasNepali;
     titleEl.textContent = titleIn(d.song.title, script);
     titleEl.lang = script === 'roman' ? 'ne-Latn' : d.hymnal.language;
     titleSub.textContent = script === 'both' && hasDevanagari(d.song.title) ? romanize(d.song.title) : '';
@@ -190,6 +207,7 @@ async function hymn(el, hymnalId, number, app) {
       d.song.artist ? h('div', { class: 'dim small', lang: d.hymnal.language }, d.song.artist) : null),
     h('div', { class: 'hb-tools' }, switchHost, h('div', { class: 'hb-listen-box' }, listen, listenNote)),
     words,
+    h('footer', { class: 'hb-foot' }, romanNote, creditLine(d.hymnal.credit)),
     h('p', {}, h('a', { class: 'btn btn-ghost btn-sm', href: base }, t('hbBack'))));
   render();
 

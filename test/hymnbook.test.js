@@ -60,11 +60,25 @@ test('checkHymnal reads the sample file and refuses what it must', () => {
   assert.deepEqual(ok.hymns[1].arrangement, ['V1', 'V2', 'V3']);
   assert.deepEqual(ok.hymns[2].arrangement, ['V1', 'C', 'V2', 'C']);
   assert.equal(ok.hymns[1].author, 'नमुना लेखक');
+  assert.equal(ok.hymnal.credit, SAMPLE.credit);
+  assert.equal(ok.hymnal.license, 'CC BY-NC-ND 4.0');
+  assert.equal(ok.hymnal.licenseUrl, 'https://creativecommons.org/licenses/by-nc-nd/4.0/');
 
   const problems = (edit) => { const d = sample(); edit(d); return checkHymnal(d).problems.join('\n'); };
   assert.match(problems((d) => { delete d.permission; }), /permission/);
   assert.match(problems((d) => { d.permission = '   '; }), /permission/);
   assert.match(problems((d) => { d.language = 'hi'; }), /language/);
+  // The credit shown with every hymn is required; the license is optional, its link https only.
+  assert.match(problems((d) => { delete d.credit; }), /credit/);
+  assert.match(problems((d) => { d.credit = '   '; }), /credit/);
+  assert.match(problems((d) => { d.credit = 'x'.repeat(301); }), /credit/);
+  assert.equal(checkHymnal({ ...sample(), credit: 'one\nline' }).hymnal.credit, 'one line'); // a single line
+  assert.match(problems((d) => { d.license_url = 'javascript:alert(1)'; }), /license_url/);
+  assert.match(problems((d) => { d.license_url = 'http://creativecommons.org/licenses/by-nc-nd/4.0/'; }), /license_url/);
+  assert.match(problems((d) => { d.license_url = 'https://user:pw@example.com/'; }), /license_url/);
+  assert.match(problems((d) => { delete d.license; }), /license: name the license/);
+  assert.equal(problems((d) => { delete d.license; delete d.license_url; }), '');
+  assert.equal(checkHymnal({ ...sample(), license: '', license_url: '' }).hymnal.licenseUrl, null);
   assert.match(problems((d) => { d.id = 'no spaces allowed'; }), /id:/);
   assert.match(problems((d) => { d.hymns = []; }), /at least one hymn/);
   assert.match(problems((d) => { d.hymns[1].number = 1; }), /appears twice/);
@@ -103,6 +117,7 @@ test('the hymnbook: import, open by number, page through, re-import, permission 
   const U = await signup(srv.base, 'hymnbook-reader');
   assert.deepEqual((await U.get('/api/hymnals')).json, [{ id: 'sample-hymnal', name: SAMPLE.name, language: 'ne', entries: 3 }]);
   const book = (await U.get('/api/hymnals/sample-hymnal')).json;
+  assert.deepEqual(book.credit, { text: 'Placeholder words written for Ainos (not a real hymnal).', license: 'CC BY-NC-ND 4.0', url: 'https://creativecommons.org/licenses/by-nc-nd/4.0/' });
   assert.deepEqual(book.entries.map((e) => [e.number, e.title, e.song_id]),
     [[1, 'नमुना भजन एक', hymnSongId('sample-hymnal', 1)], [2, 'नमुना भजन दुई', hymnSongId('sample-hymnal', 2)], [5, 'नमुना भजन पाँच', hymnSongId('sample-hymnal', 5)]]);
 
@@ -114,6 +129,7 @@ test('the hymnbook: import, open by number, page through, re-import, permission 
   assert.deepEqual(h2.sections.map((s) => [s.language, s.label, s.lines.length]), [['ne', 'V1', 2], ['ne', 'V2', 2], ['ne', 'V3', 2]]);
   assert.deepEqual(h2.arrangements.map((a) => a.section_order), [['V1', 'V2', 'V3']]);
   assert.deepEqual(h2.sources, []); // no recording yet: the Listen button says so
+  assert.deepEqual(h2.hymnal.credit, { text: 'Placeholder words written for Ainos (not a real hymnal).', license: 'CC BY-NC-ND 4.0', url: 'https://creativecommons.org/licenses/by-nc-nd/4.0/' });
   const h1 = (await U.get('/api/hymnals/sample-hymnal/hymns/1')).json;
   assert.equal(h1.prev, null);
   assert.equal(h1.next, 2);
@@ -198,8 +214,10 @@ test('a hymn on the slides: Devanagari, Roman letters or both, numbered without 
   const put = (body) => A.putJson(`/api/orgs/${org}/setlists/${sl}/items`, body);
   const deck = async () => (await A.get(`/api/orgs/${org}/setlists/${sl}/slides`)).json.items[0];
 
-  // The org's picker index lists the global hymnal.
-  assert.deepEqual((await A.get(`/api/orgs/${org}/hymnals/slides-book`)).json.entries.map((e) => e.number), [1, 2, 5]);
+  // The org's picker index lists the global hymnal, with its credit.
+  const pickIdx = (await A.get(`/api/orgs/${org}/hymnals/slides-book`)).json;
+  assert.deepEqual(pickIdx.entries.map((e) => e.number), [1, 2, 5]);
+  assert.deepEqual(pickIdx.credit, { text: 'Placeholder words written for Ainos (not a real hymnal).', license: 'CC BY-NC-ND 4.0', url: 'https://creativecommons.org/licenses/by-nc-nd/4.0/' });
 
   // No script: Devanagari, four lines a slide, "Hymn 1" though the church picked no hymnal.
   let saved = await put(items());
@@ -208,6 +226,7 @@ test('a hymn on the slides: Devanagari, Roman letters or both, numbered without 
   assert.equal(saved.json.items[0].nepali, true);
   let d = await deck();
   assert.equal(d.hymnNumber, 1);
+  assert.deepEqual(d.credit, { text: 'Placeholder words written for Ainos (not a real hymnal).', license: 'CC BY-NC-ND 4.0', url: 'https://creativecommons.org/licenses/by-nc-nd/4.0/' }); // for the title slide's foot
   assert.equal(d.title, 'नमुना भजन एक');
   assert.equal(d.script, null);
   assert.equal(d.titleRoman, undefined);
@@ -251,5 +270,14 @@ test('a hymn on the slides: Devanagari, Roman letters or both, numbered without 
   d = await deck();
   assert.equal(d.script, null);
   assert.ok(d.slides.every((s) => s.roman === undefined));
+  assert.equal(d.credit, undefined); // not a hymnal's song: no credit
+
+  // A hymnal from before credits (or added by hand): no credit, nothing breaks.
+  await store.run("UPDATE hymnals SET credit = NULL WHERE id = 'slides-book'");
+  await put(items('both'));
+  d = await deck();
+  assert.equal(d.hymnNumber, 1);
+  assert.equal(d.credit, undefined);
+  assert.equal((await A.get(`/api/orgs/${org}/hymnals/slides-book`)).json.credit, null);
   await removeHymnal(store, 'slides-book');
 });

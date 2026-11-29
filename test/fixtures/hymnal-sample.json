@@ -2,6 +2,9 @@
   "name": "नमुना भजनसंग्रह (Sample Hymnal)",
   "language": "ne",
   "permission": "Placeholder text written for Ainos tests and local trials. Not a real hymnal; never import it into production.",
+  "credit": "Placeholder words written for Ainos (not a real hymnal).",
+  "license": "CC BY-NC-ND 4.0",
+  "license_url": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
   "id": "sample-hymnal",
   "hymns": [
     {

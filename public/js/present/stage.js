@@ -37,6 +37,7 @@ export function renderSlide(container, slide) {
       h('div', { class: 'stage-line stage-title' }, slide.title || ''),
       slide.roman?.[0] ? h('div', { class: 'stage-roman stage-title-roman', lang: 'ne-Latn' }, String(slide.roman[0])) : null,
       slide.sub ? h('div', { class: 'stage-sub' }, slide.sub) : null);
+    if (slide.attribution) foot = h('div', { class: 'stage-foot stage-attr' }, slide.attribution);
   } else if (kind === 'song') {
     text = h('div', { class: 'stage-text' }, lineEls(slide.lines, slide.roman));
     if (slide.label) foot = h('div', { class: 'stage-foot' }, slide.label);

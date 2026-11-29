@@ -20,6 +20,13 @@ const MAX_SLIDES = 2000;
 let active = null;
 
 const str = (v) => (v == null ? '' : String(v));
+/** A hymnal's credit for a projected slide: its text and license, with the license's address (no links on a screen). */
+function creditText(credit) {
+  if (!credit || typeof credit !== 'object' || !str(credit.text)) return '';
+  const url = str(credit.url).replace(/^https:\/\//, '').replace(/\/$/, '');
+  const license = str(credit.license) ? (url ? `${str(credit.license)} (${url})` : str(credit.license)) : '';
+  return [str(credit.text), license].filter(Boolean).join(' · ');
+}
 const strLines = (lines) => (Array.isArray(lines) ? lines : typeof lines === 'string' ? lines.split('\n') : []).map(str);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
 
@@ -50,7 +57,9 @@ export function flattenDeck(deck) {
       const hymn = Number(item.hymnNumber) > 0 ? { sub: t('prHymnNumber', { n: Math.floor(Number(item.hymnNumber)) }) } : {};
       // Nepali words shown in both scripts: each line has its Roman line beneath.
       const titleRoman = str(item.titleRoman) ? { roman: [str(item.titleRoman)] } : {};
-      out.push({ id: `${itemId}:title`, itemIndex, kind: 'title', title, label: title, lines: [title], startMs: 0, ...hymn, ...titleRoman });
+      // The hymnal's credit (and that Roman letters are Ainos's spelling) at the foot of the title slide.
+      const attribution = [creditText(item.credit), item.script === 'roman' || item.script === 'both' ? t('prRomanNote') : ''].filter(Boolean).join(' · ');
+      out.push({ id: `${itemId}:title`, itemIndex, kind: 'title', title, label: title, lines: [title], startMs: 0, ...hymn, ...titleRoman, ...(attribution ? { attribution } : {}) });
       list.forEach((s, n) => out.push({ ...base(s, n), kind: 'song', label: sectionName(s.label), lines: strLines(s.lines), startMs: num(s.startMs),
         ...(Array.isArray(s.roman) ? { roman: strLines(s.roman) } : {}) }));
     } else if (item?.kind === 'scripture') {

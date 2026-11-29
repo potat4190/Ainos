@@ -73,7 +73,7 @@ node scripts/import-hymnal.js nepali-hymnal.json --org <churchId>   # one church
 node scripts/import-hymnal.js --remove <hymnalId>          # take it down, with its songs
 ```
 
-The file's `permission` note (who granted it, when, any terms) is required; the hymnal is shown only while it is set. With `DATABASE_URL` set the script writes to that Postgres database instead. Importing the same file again updates the hymnal in place (hymn numbers keep their song ids). A hymn's recording for "Listen to this hymn" is a YouTube source on its song: `POST /api/admin/youtube/import` with `{ "url": "<YouTube link>", "song_id": "<the hymn's song id>" }` as a catalog admin.
+The file's `permission` note (who granted it, when, any terms) is required; the hymnal is shown only while it is set. So is its `credit`, the attribution shown on the hymnbook and on every hymn's title slide (e.g. the publisher and "text unchanged"); `license` (e.g. `CC BY-NC-ND 4.0`) and an `https://` `license_url` are optional and show beside it. With `DATABASE_URL` set the script writes to that Postgres database instead. Importing the same file again updates the hymnal in place (hymn numbers keep their song ids). A hymn's recording for "Listen to this hymn" is a YouTube source on its song: `POST /api/admin/youtube/import` with `{ "url": "<YouTube link>", "song_id": "<the hymn's song id>" }` as a catalog admin.
 
 ### Rotating secrets
 

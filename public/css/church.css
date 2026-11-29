@@ -209,3 +209,6 @@
   .ch-row:has(.ch-script) { flex-wrap: wrap; }
   .ch-script { order: 5; margin-left: 46px; }
 }
+.ch-credit { margin: 2px 0 8px; font-size: 12px; }
+.ch-credit a { color: inherit; text-decoration: underline; }
+.ch-pick-credit:empty { display: none; }

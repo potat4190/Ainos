@@ -18,7 +18,7 @@ import { requireRole, permissionsOf, effectiveRole, ROLES } from './orgs.js';
 import { assertNotDemo, resetChurchDemo, isChurchDemo, CHURCH_DEMO_USERNAME, CHURCH_DEMO_PASSWORD, DEMO_ORG_ID, DEMO_SESSION_TTL_MS } from './demo.js';
 import { parseLyrics } from '../public/js/lyrics-parse.js';
 import { songLanguage, SONG_LANGUAGES, UI_LANGUAGE } from './languages.js';
-import { visibleHymnals, orgHymnal, hymnNumbers, hymnalEntries, slideHymnNumbers } from './hymnals.js';
+import { visibleHymnals, orgHymnal, hymnNumbers, hymnalEntries, slideHymns, hymnalCredit } from './hymnals.js';
 import { inScript, SCRIPTS } from '../public/js/translit.js';
 
 export const LIMITS = Object.freeze({
@@ -173,7 +173,8 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
     // A hymnal's own church songs are its church's; another church sees only global ones (never reached today).
     const own = await store.all(`SELECT id FROM songs WHERE org_id IS NOT NULL AND org_id <> ? AND id IN (SELECT song_id FROM hymnal_entries WHERE hymnal_id = ?)`, [m.org_id, hymnal.id]);
     const hidden = new Set(own.map((x) => x.id));
-    sendJson(res, 200, { id: hymnal.id, name: hymnal.name, language: hymnal.language, entries: entries.filter((e) => !hidden.has(e.song_id)) });
+    const credit = hymnalCredit(await store.get('SELECT credit, license, license_url FROM hymnals WHERE id = ?', [hymnal.id]));
+    sendJson(res, 200, { id: hymnal.id, name: hymnal.name, language: hymnal.language, credit, entries: entries.filter((e) => !hidden.has(e.song_id)) });
   }));
 
   // Members see names and roles only, within their own church (spec 5.5). Admins
@@ -572,7 +573,7 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
 
   // ---------------- slides (for the Present dialog) ----------------
   /** Slides for one song item, from global + this org's lyrics only. */
-  async function songSlides(orgId, item, numbers = new Map()) {
+  async function songSlides(orgId, item, hymns = new Map()) {
     const song = await store.get('SELECT id, title, language, org_id FROM songs WHERE id = ? AND (org_id IS NULL OR org_id = ?)', [item.song_id, orgId]);
     if (!song) return { title: '', slides: [], source: null, hasTimings: false };
     // Sections: this church's row wins over the global one for the same label.
@@ -608,7 +609,8 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
       const list = pick ? parseJson(pick.timings, null) : null;
       if (Array.isArray(list) && list.length) timings = list.map((x) => ({ ...x, ms: Number(x.ms) + Number(pick.offset_ms || 0) }));
     }
-    const hymnNumber = numbers.get(song.id) ?? null;
+    const hymn = hymns.get(song.id);
+    const hymnNumber = hymn?.number ?? null;
     // Nepali words in the script picked for this item. With both, each line has
     // its Roman line under it, so a slide holds fewer lines.
     const script = lang === 'ne' ? item.script : null;
@@ -618,18 +620,19 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
     });
     const title = script === 'roman' ? inScript([song.title], 'roman').lines[0] : song.title;
     const titleRoman = script === 'both' ? inScript([song.title], 'both').roman?.[0] ?? null : null;
-    return { title, ...(titleRoman ? { titleRoman } : {}), hymnNumber, script, slides, source, hasTimings: !!timings };
+    // A hymnal's credit (e.g. its license's required attribution) goes on the title slide.
+    return { title, ...(titleRoman ? { titleRoman } : {}), hymnNumber, ...(hymn?.credit ? { credit: hymn.credit } : {}), script, slides, source, hasTimings: !!timings };
   }
 
   r.get('/api/orgs/:orgId/setlists/:id/slides', auth(async ({ res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'projection.run');
     const s = await setlistDto(m.org_id, params.id);
-    const numbers = await slideHymnNumbers(store, m.org);
+    const hymns = await slideHymns(store, m.org);
     const items = [];
     for (const [i, it] of s.items.entries()) {
       const base = { id: it.id, kind: it.kind, title: it.title, slides: [], source: null, hasTimings: false };
       if (it.kind === 'song') {
-        items.push({ ...base, ...(await songSlides(m.org_id, it, numbers)), id: it.id, kind: it.kind });
+        items.push({ ...base, ...(await songSlides(m.org_id, it, hymns)), id: it.id, kind: it.kind });
       } else if (it.kind === 'scripture') {
         const p = await scripture.getPassage({ usfm: it.usfm_ref, language: UI_LANGUAGE });
         const reference = p.reference || referenceName(it.usfm_ref);

@@ -64,6 +64,7 @@ async function main() {
   const { hymnal, hymns, problems } = checkHymnal(data, { orgId: opt.org });
   if (problems.length) throw new HymnalFileError(problems);
   console.log(`"${hymnal.name}" (${hymnal.language}), id ${hymnal.id}: ${hymns.length} hymns, numbers ${hymns[0].number}–${hymns.at(-1).number}.`);
+  console.log(`Shown with every hymn: ${hymnal.credit}${hymnal.license ? ` · ${hymnal.license}${hymnal.licenseUrl ? ` (${hymnal.licenseUrl})` : ''}` : ''}`);
   if (opt.check) { console.log('Checked; nothing written (--check).'); return; }
   const store = await openStore();
   try {

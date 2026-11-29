@@ -387,6 +387,9 @@ CREATE TABLE IF NOT EXISTS hymnals (
   language        TEXT NOT NULL,
   permission_note TEXT,
   permission_at   BIGINT,
+  credit          TEXT,  -- the attribution shown with its hymns (who holds the words; spec 5.8)
+  license         TEXT,  -- e.g. "CC BY-NC-ND 4.0"
+  license_url     TEXT,  -- https link to the license
   org_id          TEXT REFERENCES orgs(id) ON DELETE CASCADE,
   created_by      BIGINT,
   created_at      BIGINT NOT NULL
@@ -398,6 +401,18 @@ CREATE TABLE IF NOT EXISTS hymnal_entries (
   PRIMARY KEY (hymnal_id, number)
 );
 CREATE INDEX IF NOT EXISTS hymnal_entries_song ON hymnal_entries(song_id);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'hymnals' AND column_name = 'credit') THEN
+    ALTER TABLE hymnals ADD COLUMN credit TEXT;  -- the attribution shown with its hymns
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'hymnals' AND column_name = 'license') THEN
+    ALTER TABLE hymnals ADD COLUMN license TEXT;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'hymnals' AND column_name = 'license_url') THEN
+    ALTER TABLE hymnals ADD COLUMN license_url TEXT;
+  END IF;
+END $$;
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'orgs' AND column_name = 'hymnal_id') THEN
