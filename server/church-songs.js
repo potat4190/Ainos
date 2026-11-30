@@ -10,7 +10,8 @@ import { HttpError, sendJson, readJson } from './http.js';
 import { rateLimit } from './auth.js';
 import { audit } from './audit.js';
 import { str, oneOf } from './validate.js';
-import { randomId, searchText } from './util.js';
+import { randomId } from './util.js';
+import { sectionText } from './search.js';
 import { inList } from './store.js';
 import { toSlides } from './slides.js';
 import { SECTION_LABEL } from './songs.js';
@@ -140,7 +141,7 @@ async function dropStaleTimings(t, orgId, songId, language, lineCount) {
 async function insertSections(t, songId, orgId, language, sections) {
   for (const s of sections) {
     await t.run('INSERT INTO song_sections (id, song_id, language, label, lines, folded, org_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [randomId(), songId, language, s.label, s.lines.join('\n'), searchText(s.lines.join(' '), ''), orgId]);
+      [randomId(), songId, language, s.label, s.lines.join('\n'), sectionText(s.lines), orgId]);
   }
 }
 

@@ -33,7 +33,7 @@ export async function hymnNumbers(store, hymnalId) {
 }
 
 /** SQL condition: hymnal h is usable by a user who belongs to these churches. */
-function visibleTo(orgIds) {
+export function visibleTo(orgIds) {
   const orgs = orgIds.length ? ` OR h.org_id IN (${inList(orgIds)})` : '';
   return { sql: `h.permission_note IS NOT NULL AND trim(h.permission_note) <> '' AND (h.org_id IS NULL${orgs})`, params: orgIds };
 }

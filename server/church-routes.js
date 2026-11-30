@@ -12,7 +12,7 @@ import { audit } from './audit.js';
 import { str, int, usfmRef, oneOf } from './validate.js';
 import { randomId } from './util.js';
 import { inList } from './store.js';
-import { referenceName } from './scripture.js';
+import { referenceName } from '../public/js/bible-ref.js';
 import { requireRole, permissionsOf, effectiveRole, lockOrg, keepAnAdmin, ROLES } from './orgs.js';
 import { assertNotDemo, resetChurchDemo, isChurchDemo, CHURCH_DEMO_USERNAME, CHURCH_DEMO_PASSWORD, DEMO_ORG_ID, DEMO_SESSION_TTL_MS } from './demo.js';
 import { songLanguage, SONG_LANGUAGES, UI_LANGUAGE } from './languages.js';

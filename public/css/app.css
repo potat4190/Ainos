@@ -483,6 +483,13 @@ dialog h2 { margin-bottom: 16px; }
 .song-result .art { width: 72px; height: 72px; flex: none; border-radius: 6px; }
 .song-result-main { flex: 1; min-width: 0; }
 .song-result-name { font-size: 16px; font-weight: 700; }
+.song-result-ic { display: grid; place-items: center; width: 44px; height: 44px; flex: none; border-radius: 6px; background: var(--panel-3); color: var(--muted); }
+.song-result-ic .icon { width: 20px; height: 20px; }
+.song-result-plain { align-items: center; }
+.theme-chips { margin-bottom: 8px; }
+.theme-hint { margin: 0; }
+.song-match { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
+.song-match-ic { width: 14px; height: 14px; flex: none; margin-top: 3px; }
 .song-sources { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
 .source-btn { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 4px 8px; border-radius: 6px; text-align: left; }
 .source-btn:hover { background: var(--panel-3); }

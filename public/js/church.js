@@ -8,6 +8,7 @@ import { t, getSongLang, UI_LOCALE, errorText, sectionName } from './i18n.js';
 import { num, plural, enc, orgUrl, songHref, arrangementName, foldTitle, fmtDate, rememberChurch, openDialog, field, slideThumb, pasteLyrics, loadChurch } from './church-ui.js';
 import { settingsCard, activityCard } from './church-admin.js';
 import { songsCard } from './church-songs.js';
+import { parseReference, referenceName } from './bible-ref.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { openPresentDialog } from './present/present.js';
 import { forgetSyncTargets } from './tapsync.js';
@@ -209,19 +210,26 @@ function hymnPicker(org, hymnals, pick) {
   return { el, focus: () => find.focus() };
 }
 
-/** A Scripture reading by USFM reference (the server validates it). */
+/** A Scripture reading, as people write it ("Psalm 23:1-4"); the server gets the USFM form and checks it again. */
 function pickScripture(onPick) {
-  const input = h('input', { class: 'ch-input', type: 'text', maxlength: '20', placeholder: t('chScriptureRefPh'), autocomplete: 'off', spellcheck: 'false' });
+  const input = h('input', { class: 'ch-input', type: 'text', maxlength: '40', placeholder: t('chScriptureRefPh'), autocomplete: 'off', spellcheck: 'false' });
   const ok = h('button', { type: 'button', class: 'btn btn-primary btn-sm' }, t('chAddToSetlist'));
   let dlg;
-  const done = (ref) => { if (!ref.trim()) return; dlg.close(); onPick(ref.trim().toUpperCase()); };
+  const error = h('p', { class: 'form-error', role: 'alert' });
+  const done = (ref) => {
+    if (!ref.trim()) return;
+    const usfm = parseReference(ref);
+    if (!usfm) { error.textContent = t('chScriptureBad'); input.focus(); return; }
+    dlg.close();
+    onPick(usfm);
+  };
   ok.addEventListener('click', () => done(input.value));
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); done(input.value); } });
   const suggestions = h('ul', { class: 'ch-chips' }, READINGS.map((ref) => h('li', {},
-    h('button', { type: 'button', class: 'ch-chip', onclick: () => done(ref) }, ref))));
+    h('button', { type: 'button', class: 'ch-chip', onclick: () => done(ref) }, referenceName(ref)))));
   dlg = openDialog({
     title: t('chAddScripture'),
-    body: h('div', { class: 'ch-form' }, field(t('chScriptureRef'), input), h('p', { class: 'dim small' }, t('chScriptureHelp')),
+    body: h('div', { class: 'ch-form' }, field(t('chScriptureRef'), input), error, h('p', { class: 'dim small' }, t('chScriptureHelp')),
       h('h3', { class: 'ch-modal-h' }, t('chReadings')), suggestions),
     actions: [h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => dlg.close() }, t('cancel')), ok],
   });

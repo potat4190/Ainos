@@ -17,10 +17,12 @@ import { ConnectHub } from './connect.js';
 import { normalizationGainDb } from './loudness.js';
 import { resetDemo, isDemo, noDemo, DEMO_USERNAMES, DEMO_PLACEHOLDERS, DEMO_SESSION_TTL_MS } from './demo.js';
 import { randomId, toUri, searchText } from './util.js';
-import { createScripture, referenceName, DEFAULT_VERSIONS } from './scripture.js';
+import { createScripture, DEFAULT_VERSIONS } from './scripture.js';
+import { referenceName } from '../public/js/bible-ref.js';
 import { FALLBACK_SOURCE } from './scripture-fallback.js';
 import { createYouTube } from './youtube.js';
 import { createLiveSearch } from './live-search.js';
+import { createSearch } from './search.js';
 import { WORSHIP_CHANNELS } from '../scripts/worship-channels.js';
 import { parseAdminIds, assertAdmin, isAdmin } from './admin.js';
 import { audit } from './audit.js';
@@ -102,6 +104,7 @@ export async function createApp({
   housekeepingTimer.unref?.();
 
   const clientIp = (req) => clientAddress(req, { trustProxy });
+  const songSearch = createSearch({ store, catalog });
   const liveSearch = createLiveSearch({ store, youtube, dailyCap: youtubeDailySearchCap, verifiedChannels, clientIp, log });
 
   const r = new Router();
@@ -430,15 +433,18 @@ export async function createApp({
   // music videos added (server/live-search.js); `live` says what happened.
   r.get('/api/search', auth(async ({ req, res, user, query }) => {
     const q = (query.get('q') || '').slice(0, 100);
-    let result = await catalog.search(q);
-    const live = await liveSearch.run({ req, user, q, wanted: query.get('live') === '1', localSongs: result.songs.items.length });
-    if (live === 'searched') result = await catalog.search(q);
+    let result = await songSearch.search(q, user);
+    // Songs found by their words, a theme or Scripture may not be the song looked
+    // for, so only those found by title count as "already in the catalog".
+    const localSongs = result.songs.items.filter((s) => !s.match).length;
+    const live = await liveSearch.run({ req, user, q, wanted: query.get('live') === '1', localSongs });
+    if (live === 'searched') result = await songSearch.search(q, user);
     sendJson(res, 200, { ...result, live });
   }));
 
   r.get('/api/browse/genres', auth(async ({ res }) => {
-    const [genres, playlists] = await Promise.all([catalog.genres(), catalog.editorialPlaylists()]);
-    sendJson(res, 200, { genres, playlists });
+    const [genres, playlists, themes] = await Promise.all([catalog.genres(), catalog.editorialPlaylists(), catalog.themes()]);
+    sendJson(res, 200, { genres, playlists, themes });
   }));
   r.get('/api/genres/:name', auth(async ({ res, params }) => sendJson(res, 200, await catalog.genre(params.name))));
 

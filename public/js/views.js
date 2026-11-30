@@ -265,7 +265,12 @@ export async function search(el, params, app) {
   const results = h('div');
   el.append(results);
   if (!q.trim()) {
-    const { genres, playlists } = await api.get('/api/browse/genres');
+    const { genres, playlists, themes = [] } = await api.get('/api/browse/genres');
+    if (themes.length) {
+      results.append(section(t('browseThemes'), h('div', { class: 'chips theme-chips' }, themes.map(({ theme }) =>
+        h('a', { class: 'chip', href: `#/search?q=${encodeURIComponent(t(`theme_${theme}`))}` }, t(`theme_${theme}`))))));
+      results.lastChild.append(h('p', { class: 'muted small theme-hint' }, t('browseThemesSub')));
+    }
     results.append(section(t('browseAll'), h('div', { class: 'genre-grid' }, genres.map((g) =>
       h('a', { class: 'genre-tile', href: `#/genre/${encodeURIComponent(g.genre)}`, style: { background: g.color } }, translateGenre(g.genre), h('small', {}, t('tracksCount', { n: g.tracks })))))));
     results.append(section(t('ainosPicks'), grid(playlists.map(translateEditorial).map((p) => card(app, { art: mosaic(p.covers), title: p.name, sub: p.description, href: `#/playlist/${p.id}` })))));
@@ -280,11 +285,13 @@ export async function search(el, params, app) {
   const show = (r) => {
   clear(results);
   const songItems = r.songs?.items || [];
-  if (!songItems.length && !r.tracks.length && !r.artists.length && !r.albums.length && !r.playlists.length) {
+  const book = r.songbook?.items || [];
+  if (!songItems.length && !book.length && !r.tracks.length && !r.artists.length && !r.albums.length && !r.playlists.length) {
     results.append(empty(t('noResultsTitle', { q }), t('noResultsSub')));
     return;
   }
   if (songItems.length) results.append(section(t('songsGroup'), h('div', { class: 'song-results', role: 'list' }, songItems.map((sg) => songResult(app, sg))), { sub: t('songsGroupSub') }));
+  if (book.length) results.append(section(t('songbookGroup'), h('div', { class: 'song-results', role: 'list' }, book.map(songbookResult)), { sub: t('songbookGroupSub') }));
   if (!r.tracks.length && !r.artists.length && !r.albums.length && !r.playlists.length) return;
   const top = r.top?.item;
   const songs = r.tracks.slice(0, 4);
@@ -314,7 +321,8 @@ export async function search(el, params, app) {
   // Few songs found: once typing has stopped (or on Enter), ask the server to look on
   // YouTube too. It adds what it finds to the catalog, so this happens once per song.
   // Every keystroke renders this view again, which cancels the wait (the cleanup below).
-  const songsFound = (first.songs?.items || []).length;
+  const byTitle = (x) => (x.songs?.items || []).filter((sg) => !sg.match).length;
+  const songsFound = byTitle(first);
   if (!app.me?.live_search || songsFound >= LIVE_BELOW || [...q.replace(/\s/g, '')].length < 3) return undefined;
   let done = false;
   let cancelled = false;
@@ -332,7 +340,7 @@ export async function search(el, params, app) {
     if (cancelled) return;
     // More songs than before: this search added them, or one running at the same
     // moment did (then this one is answered 'cached'). Either way, show them.
-    const added = (r.songs?.items || []).length > songsFound;
+    const added = byTitle(r) > songsFound;
     if (r.live === 'searched' || added) show(r);
     say(added ? 'liveAdded' : LIVE_NOTES[r.live] || null);
   };
@@ -461,6 +469,26 @@ const KIND_KEYS = { official: 'kindOfficial', lyric: 'kindLyric', live: 'kindLiv
  * and official YouTube videos shown with YouTube's own title and thumbnail,
  * unmodified. The song record (title, artist) is Ainos's.
  */
+/** Why a song was found, when it isn't its title: a line of its words, its Scripture, its theme. */
+function matchLine(match) {
+  if (!match) return null;
+  if (match.kind === 'lyrics') return h('div', { class: 'song-match' }, icon('lyrics', 'icon song-match-ic'), h('span', { class: 'sr-only' }, `${t('matchLyrics')}: `), `“${match.text}”`);
+  return h('div', { class: 'song-match' }, icon(match.kind === 'scripture' ? 'book' : 'tag', 'icon song-match-ic'),
+    match.kind === 'scripture' ? t('matchScripture', { ref: match.text }) : t('matchTheme', { theme: t(`theme_${match.text}`) }));
+}
+
+/** A song to read or sing that has no recording here: a hymn, or one of the user's churches' songs. */
+function songbookResult(sg) {
+  const href = sg.hymnal ? `#/hymnbook/${encodeURIComponent(sg.hymnal.id)}/${sg.hymnal.number}`
+    : sg.org ? `#/church-song/${encodeURIComponent(sg.id)}?org=${encodeURIComponent(sg.org.id)}` : `#/song/${encodeURIComponent(sg.id)}`;
+  const where = [sg.artist.name, sg.hymnal ? `${sg.hymnal.name} ${sg.hymnal.number}` : sg.org?.name].filter(Boolean).join(' · ');
+  return h('div', { class: 'song-result song-result-plain', role: 'listitem' }, h('div', { class: 'song-result-ic' }, icon(sg.hymnal ? 'book' : 'lyrics')),
+    h('div', { class: 'song-result-main' },
+      h('div', { class: 'song-result-name' }, h('a', { href, lang: sg.language }, sg.name)),
+      h('div', { class: 'dim small' }, where),
+      matchLine(sg.match)));
+}
+
 function songResult(app, sg) {
   const video = sg.sources.find((x) => x.source === 'youtube');
   const native = sg.sources.find((x) => x.source === 'ainos');
@@ -486,6 +514,7 @@ function songResult(app, sg) {
     h('div', { class: 'song-result-main' },
       h('div', { class: 'song-result-name' }, h('a', { href: `#/song/${sg.id}` }, sg.name)),
       h('div', { class: 'dim small' }, sg.artist.name),
+      matchLine(sg.match),
       h('div', { class: 'song-sources' }, buttons)));
 }
 

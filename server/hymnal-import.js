@@ -20,7 +20,8 @@
 import { parseLyrics } from '../public/js/lyrics-parse.js';
 import { SECTION_LABEL } from './songs.js';
 import { SONG_LANGUAGES } from './languages.js';
-import { seededId, mulberry32, hashSeed, searchText, randomId } from './util.js';
+import { seededId, mulberry32, hashSeed, randomId } from './util.js';
+import { sectionText } from './search.js';
 import { str } from './validate.js';
 import { audit } from './audit.js';
 import { inList } from './store.js';
@@ -158,7 +159,7 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
       }
       for (const s of h.sections) {
         await t.run('INSERT INTO song_sections (id, song_id, language, label, lines, folded, org_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          [randomId(), songId, hymnal.language, s.label, s.lines.join('\n'), searchText(s.lines.join(' '), ''), orgId]);
+          [randomId(), songId, hymnal.language, s.label, s.lines.join('\n'), sectionText(s.lines), orgId]);
       }
       await t.run('INSERT INTO song_arrangements (id, song_id, org_id, name, section_order) VALUES (?, ?, ?, ?, ?)',
         [randomId(), songId, orgId, 'Default', JSON.stringify(h.arrangement)]);
