@@ -20,8 +20,7 @@
 import { parseLyrics } from '../public/js/lyrics-parse.js';
 import { SECTION_LABEL } from './songs.js';
 import { SONG_LANGUAGES } from './languages.js';
-import { seededId, mulberry32, hashSeed, randomId } from './util.js';
-import { sectionText } from './search.js';
+import { seededId, mulberry32, hashSeed, randomId, sectionText } from './util.js';
 import { str } from './validate.js';
 import { audit } from './audit.js';
 import { inList } from './store.js';
@@ -150,7 +149,6 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
         await t.run('UPDATE songs SET title = ?, artist = ?, language = ?, org_id = ?, updated_at = ? WHERE id = ?', [h.title, h.author, hymnal.language, orgId, now, songId]);
         // The hymnal's own rows only: a church's lyrics and arrangements of its hymns stay.
         await t.run(`DELETE FROM song_sections WHERE song_id = ? AND ${own.sql}`, [songId, ...own.params]);
-        await t.run(`DELETE FROM song_arrangements WHERE song_id = ? AND name = 'Default' AND ${own.sql}`, [songId, ...own.params]);
         updated++;
       } else {
         await t.run('INSERT INTO songs (id, title, artist, language, ccli_number, public_domain, org_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?)',
@@ -161,8 +159,10 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
         await t.run('INSERT INTO song_sections (id, song_id, language, label, lines, folded, org_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
           [randomId(), songId, hymnal.language, s.label, s.lines.join('\n'), sectionText(s.lines), orgId]);
       }
-      await t.run('INSERT INTO song_arrangements (id, song_id, org_id, name, section_order) VALUES (?, ?, ?, ?, ?)',
-        [randomId(), songId, orgId, 'Default', JSON.stringify(h.arrangement)]);
+      // The sung order keeps its id, so a setlist item that picked it still has it.
+      const order = JSON.stringify(h.arrangement);
+      const { changes } = await t.run(`UPDATE song_arrangements SET section_order = ? WHERE song_id = ? AND name = 'Default' AND ${own.sql}`, [order, songId, ...own.params]);
+      if (!changes) await t.run('INSERT INTO song_arrangements (id, song_id, org_id, name, section_order) VALUES (?, ?, ?, ?, ?)', [randomId(), songId, orgId, 'Default', order]);
       await t.run('DELETE FROM hymnal_entries WHERE hymnal_id = ? AND number = ?', [hymnal.id, h.number]);
       await t.run('INSERT INTO hymnal_entries (hymnal_id, number, song_id) VALUES (?, ?, ?)', [hymnal.id, h.number, songId]);
     }

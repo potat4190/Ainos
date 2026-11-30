@@ -30,6 +30,10 @@ test('an admin renames the church and changes its main language; the values are 
   const r = await admin.patch(`/api/orgs/${org}`, { name: 'Riverside Church', default_language: 'ne' });
   assert.equal(r.status, 200, r.text);
   assert.deepEqual([r.json.name, r.json.default_language], ['Riverside Church', 'ne']);
+  const logged = () => count("SELECT COUNT(*) AS n FROM audit_log WHERE org_id = ? AND action IN ('org.rename', 'org.language')", [org]);
+  assert.equal(await logged(), 2);
+  assert.equal((await admin.patch(`/api/orgs/${org}`, { name: 'Riverside Church', default_language: 'ne' })).status, 200);
+  assert.equal(await logged(), 2, 'saving what is already there is no change');
   for (const bad of [{ default_language: 'hi' }, { default_language: '' }, { default_language: null }, { name: '' }, {}]) {
     assert.equal((await admin.patch(`/api/orgs/${org}`, bad)).status, 400, JSON.stringify(bad));
   }

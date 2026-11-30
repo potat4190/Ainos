@@ -38,6 +38,23 @@ export function visibleTo(orgIds) {
   return { sql: `h.permission_note IS NOT NULL AND trim(h.permission_note) <> '' AND (h.org_id IS NULL${orgs})`, params: orgIds };
 }
 
+/**
+ * SQL condition: song `s` (an alias of songs) may be shown to these churches'
+ * people as far as hymnals go. A hymn that came with a hymnal (not public
+ * domain) is shown only while one of its hymnals is open to them, so taking
+ * back a hymnal's permission hides its words everywhere. Ainos's public-domain
+ * hymns don't depend on a hymnal; a church's own song only on that church's own.
+ */
+export function songOpen(s, orgIds) {
+  const v = visibleTo(orgIds);
+  return {
+    sql: `(${s}.public_domain = 1
+      OR NOT EXISTS (SELECT 1 FROM hymnal_entries e JOIN hymnals h ON h.id = e.hymnal_id WHERE e.song_id = ${s}.id AND (${s}.org_id IS NULL OR h.org_id = ${s}.org_id))
+      OR EXISTS (SELECT 1 FROM hymnal_entries e JOIN hymnals h ON h.id = e.hymnal_id WHERE e.song_id = ${s}.id AND ${v.sql}))`,
+    params: v.params,
+  };
+}
+
 /** Hymnals a listener may open in the hymnbook: global ones, and their own churches'. */
 export async function userHymnals(store, orgIds) {
   const v = visibleTo(orgIds);

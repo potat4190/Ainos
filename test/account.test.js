@@ -117,6 +117,7 @@ test('deleting an account takes what is the person’s and leaves what is the ch
   await admin.patch(`/api/orgs/${org}/members/${id}`, { role: 'operator' });
 
   assert.equal((await leaver.delJson('/api/me', {})).status, 403, 'no password, no deletion');
+  assert.ok(await count('SELECT COUNT(*) AS n FROM rate_limits WHERE key LIKE ?', [`user:${id}:%`]) > 0);
   const held = leaver.cookie;
   const gone = await leaver.delJson('/api/me', { password: PASSWORD });
   assert.equal(gone.status, 200, gone.text);
@@ -128,6 +129,7 @@ test('deleting an account takes what is the person’s and leaves what is the ch
     assert.equal(await count(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`, [id]), 0, table);
   }
   assert.equal(await count('SELECT COUNT(*) AS n FROM users WHERE id = ?', [id]), 0);
+  assert.equal(await count('SELECT COUNT(*) AS n FROM rate_limits WHERE key LIKE ?', [`%user:${id}:%`]), 0, 'its limits');
   assert.equal(await count('SELECT COUNT(*) AS n FROM playlists WHERE id = ?', [list]), 0);
   assert.equal(await count('SELECT COUNT(*) AS n FROM playlist_tracks WHERE playlist_id = ?', [list]), 0);
   assert.equal((await admin.get('/api/search?q=leaverlist')).json.playlists.length, 0, 'their public playlist leaves search');
@@ -163,6 +165,7 @@ test('a church’s only admin can’t delete their account, and nothing is half-
   const r = await a.delJson('/api/me', { password: PASSWORD });
   assert.equal(r.status, 409, r.text);
   assert.equal(r.json.error.code, 'last_admin');
+  assert.match(r.json.error.message, /One Admin Church/, 'which church');
   assert.equal(await count('SELECT COUNT(*) AS n FROM org_members WHERE user_id = ?', [id]), 2, 'both memberships still there');
   assert.equal((await a.get('/api/me')).status, 200);
   // With another admin it works.
@@ -191,4 +194,23 @@ test('a catalog admin’s account can’t be deleted while it is on the list', a
   } finally {
     await s2.close();
   }
+});
+
+test('an account that is gone neither joins nor makes a church, and is deleted once', async () => {
+  const { deleteAccount } = await import('../server/account-routes.js');
+  const { lockUser } = await import('../server/orgs.js');
+  await signup(srv.base, 'gone-twice');
+  const id = await userId('gone-twice');
+  await db().tx((t) => deleteAccount(t, id));
+  await assert.rejects(db().tx((t) => deleteAccount(t, id)), { status: 401 });
+  await assert.rejects(db().tx((t) => lockUser(t, id)), { status: 401 });
+});
+
+test('of two password changes over the same old password, one wins', async () => {
+  const c = await signup(srv.base, 'pw-race');
+  const two = await login(srv.base, 'pw-race', PASSWORD);
+  const results = await Promise.all([c, two].map((x, i) => x.post('/api/me/password', { password: PASSWORD, new_password: `a new password ${i}` })));
+  const won = results.filter((r) => r.status === 200);
+  assert.equal(won.length, 1, results.map((r) => r.status).join());
+  assert.equal(await count('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?', [await userId('pw-race')]), 1);
 });

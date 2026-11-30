@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { HttpError, parseCookies } from './http.js';
+import { inList } from './store.js';
 
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 32 };
 export const SESSION_COOKIE = 'ainos_session';
@@ -55,6 +56,18 @@ export async function setSessionDemoRole(store, token, role) {
 
 export async function destroySession(store, token) {
   if (token) await store.run('DELETE FROM sessions WHERE token_hash = ?', [sha256(token)]);
+}
+
+/** Which of these session tokens are still good. */
+export async function liveSessions(store, tokens) {
+  const byHash = new Map(tokens.map((token) => [sha256(token), token]));
+  const hashes = [...byHash.keys()];
+  const live = new Set();
+  for (let i = 0; i < hashes.length; i += 500) {
+    const some = hashes.slice(i, i + 500);
+    for (const r of await store.all(`SELECT token_hash FROM sessions WHERE expires_at > ? AND token_hash IN (${inList(some)})`, [Date.now(), ...some])) live.add(byHash.get(r.token_hash));
+  }
+  return live;
 }
 
 /** Delete expired sessions (otherwise they are only removed when their token is used again). */

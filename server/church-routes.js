@@ -13,10 +13,10 @@ import { str, int, usfmRef, oneOf } from './validate.js';
 import { randomId } from './util.js';
 import { inList } from './store.js';
 import { referenceName } from '../public/js/bible-ref.js';
-import { requireRole, permissionsOf, effectiveRole, lockOrg, keepAnAdmin, ROLES } from './orgs.js';
-import { assertNotDemo, resetChurchDemo, isChurchDemo, CHURCH_DEMO_USERNAME, CHURCH_DEMO_PASSWORD, DEMO_ORG_ID, DEMO_SESSION_TTL_MS } from './demo.js';
+import { requireRole, permissionsOf, effectiveRole, lockOrg, lockUser, orgTx, keepAnAdmin, ROLES } from './orgs.js';
+import { assertNotDemo, limitKey, resetChurchDemo, isChurchDemo, CHURCH_DEMO_USERNAME, CHURCH_DEMO_PASSWORD, DEMO_ORG_ID, DEMO_SESSION_TTL_MS } from './demo.js';
 import { songLanguage, SONG_LANGUAGES, UI_LANGUAGE } from './languages.js';
-import { visibleHymnals, orgHymnal, hymnalEntries, slideHymns, hymnalCredit } from './hymnals.js';
+import { visibleHymnals, orgHymnal, hymnalEntries, slideHymns, hymnalCredit, songOpen } from './hymnals.js';
 import { deleteOrg } from './org-wipe.js';
 import { SCRIPTS } from '../public/js/translit.js';
 import { songSlides, songOptions } from './church-songs.js';
@@ -70,6 +70,7 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
     await rateLimit(store, `user:${user.id}:org-create`, { limit: 5, windowSec: 86_400, message: 'Too many churches created today' });
     const id = randomId();
     await store.tx(async (t) => {
+      await lockUser(t, user.id);
       const { n } = await t.get('SELECT COUNT(*) AS n FROM org_members WHERE user_id = ?', [user.id]);
       if (Number(n) >= LIMITS.orgsPerUser) throw new HttpError(409, `You can belong to at most ${LIMITS.orgsPerUser} churches`, 'limit_reached');
       const now = Date.now();
@@ -110,18 +111,19 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
       hymnalId = body.hymnal_id === null || body.hymnal_id === '' ? null : str(body.hymnal_id, { name: 'hymnal', min: 1, max: 64 });
       if (hymnalId && !(await visibleHymnals(store, m.org_id)).some((h) => h.id === hymnalId)) throw bad('That hymnal isn’t available');
     }
-    await store.tx(async (t) => {
-      if (name !== null) {
+    await rateLimit(store, `${limitKey(user)}:org-edit`, { limit: 60, windowSec: 3600, message: 'Too many changes, try again later' });
+    await orgTx(store, user, m.org_id, 'org.edit', async (t, { org: before }) => {
+      if (name !== null && name !== before.name) {
         await t.run('UPDATE orgs SET name = ? WHERE id = ?', [name, m.org_id]);
-        await audit(t, { orgId: m.org_id, userId: user.id, action: 'org.rename', targetType: 'org', targetId: m.org_id, details: { before: m.org.name, after: name } });
+        await audit(t, { orgId: m.org_id, userId: user.id, action: 'org.rename', targetType: 'org', targetId: m.org_id, details: { before: before.name, after: name } });
       }
-      if (language !== null) {
+      if (language !== null && language !== before.default_language) {
         await t.run('UPDATE orgs SET default_language = ? WHERE id = ?', [language, m.org_id]);
-        await audit(t, { orgId: m.org_id, userId: user.id, action: 'org.language', targetType: 'org', targetId: m.org_id, details: { before: m.org.default_language, after: language } });
+        await audit(t, { orgId: m.org_id, userId: user.id, action: 'org.language', targetType: 'org', targetId: m.org_id, details: { before: before.default_language, after: language } });
       }
-      if (hymnalId !== undefined) {
+      if (hymnalId !== undefined && hymnalId !== before.hymnal_id) {
         await t.run('UPDATE orgs SET hymnal_id = ? WHERE id = ?', [hymnalId, m.org_id]);
-        await audit(t, { orgId: m.org_id, userId: user.id, action: 'org.hymnal', targetType: 'org', targetId: m.org_id, details: { before: m.org.hymnal_id, after: hymnalId } });
+        await audit(t, { orgId: m.org_id, userId: user.id, action: 'org.hymnal', targetType: 'org', targetId: m.org_id, details: { before: before.hymnal_id, after: hymnalId } });
       }
     });
     sendJson(res, 200, await orgDto(user, m.org_id));
@@ -133,10 +135,7 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
   r.delete('/api/orgs/:orgId', auth(async ({ req, res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'org.delete');
     const { name } = await readJson(req);
-    await store.tx(async (t) => {
-      await lockOrg(t, m.org_id);
-      const org = await t.get('SELECT name FROM orgs WHERE id = ?', [m.org_id]);
-      if (!org) throw notFound('Church not found');
+    await orgTx(store, user, m.org_id, 'org.delete', async (t, { org }) => {
       if (name !== org.name) throw new HttpError(400, 'Type the church’s name exactly to delete it', 'confirm_name');
       const count = async (sql) => Number((await t.get(sql, [m.org_id])).n);
       const details = {
@@ -220,8 +219,7 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
   r.patch('/api/orgs/:orgId/members/:userId', auth(async ({ req, res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'members.manage');
     const role = roleParam((await readJson(req)).role);
-    const changed = await store.tx(async (t) => {
-      await lockOrg(t, m.org_id);
+    const changed = await orgTx(store, user, m.org_id, 'members.manage', async (t) => {
       const target = await memberRow(t, m.org_id, params.userId, user);
       if (target.role === role) return { user_id: target.userId, role };
       if (role !== 'admin') await keepAnAdmin(t, m.org_id, target);
@@ -237,8 +235,7 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
     assertNotDemo(user);
     const self = params.userId === 'me' || params.userId === String(user.id);
     const m = await requireRole(store, user, params.orgId, self ? 'org.view' : 'members.manage');
-    await store.tx(async (t) => {
-      await lockOrg(t, m.org_id);
+    await orgTx(store, user, m.org_id, self ? 'org.view' : 'members.manage', async (t) => {
       const target = await memberRow(t, m.org_id, self ? 'me' : params.userId, user);
       await keepAnAdmin(t, m.org_id, target);
       await t.run('DELETE FROM org_members WHERE org_id = ? AND user_id = ?', [m.org_id, target.userId]);
@@ -261,7 +258,7 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
     const token = crypto.randomBytes(32).toString('base64url');
     const now = Date.now();
     const row = { id: randomId(), role, created_at: now, expires_at: now + INVITE_TTL_MS, max_uses: INVITE_USES[role], uses: 0 };
-    await store.tx(async (t) => {
+    await orgTx(store, user, m.org_id, 'members.manage', async (t) => {
       const { n } = await t.get('SELECT COUNT(*) AS n FROM org_invites WHERE org_id = ? AND revoked_at IS NULL AND expires_at > ? AND uses < max_uses', [m.org_id, now]);
       if (Number(n) >= LIMITS.openInvitesPerOrg) throw new HttpError(409, `A church can have at most ${LIMITS.openInvitesPerOrg} open invites: revoke some first`, 'limit_reached');
       await t.run('INSERT INTO org_invites (id, org_id, role, token_hash, created_by, created_at, expires_at, max_uses, uses) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)',
@@ -282,7 +279,7 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
   r.delete('/api/orgs/:orgId/invites/:id', auth(async ({ res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'members.manage');
     const id = idParam(params.id, 'Invite not found');
-    await store.tx(async (t) => {
+    await orgTx(store, user, m.org_id, 'members.manage', async (t) => {
       const { changes } = await t.run('UPDATE org_invites SET revoked_at = ? WHERE id = ? AND org_id = ? AND revoked_at IS NULL', [Date.now(), id, m.org_id]);
       if (!changes) throw notFound('Invite not found');
       await audit(t, { orgId: m.org_id, userId: user.id, action: 'invite.revoke', targetType: 'invite', targetId: id });
@@ -302,8 +299,9 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
     // Looked up by hash: the token itself is never compared or stored.
     const joined = await store.tx(async (t) => {
       const now = Date.now();
+      await lockUser(t, user.id);
       const inv = await t.get('SELECT id, org_id, role FROM org_invites WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ? AND uses < max_uses', [sha256(token), now]);
-      if (!inv) throw inviteInvalid();
+      if (!inv || !(await lockOrg(t, inv.org_id))) throw inviteInvalid();
       const existing = await t.get('SELECT role FROM org_members WHERE org_id = ? AND user_id = ?', [inv.org_id, user.id]);
       if (existing) return { org_id: inv.org_id, role: existing.role, already_member: true }; // the invite isn't used up
       const { n } = await t.get('SELECT COUNT(*) AS n FROM org_members WHERE user_id = ?', [user.id]);
@@ -339,6 +337,9 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
   }));
 
   // ---------------- setlists ----------------
+  // The editor saves after every change.
+  const setlistLimit = (user) => rateLimit(store, `${limitKey(user)}:setlist-edit`, { limit: 600, windowSec: 3600, message: 'Too many changes, try again later' });
+
   /** The setlist row, found by id AND org, or 404. */
   async function setlistRow(q, orgId, id) {
     const row = await q.get('SELECT id, name, service_date, updated_at FROM setlists WHERE id = ? AND org_id = ?', [idParam(id, 'Setlist not found'), orgId]);
@@ -352,8 +353,9 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
     const items = await store.all(`SELECT i.id, i.position, i.kind, i.song_id, i.arrangement_id, i.source_id, i.usfm_ref, i.text, i.script
       FROM setlist_items i JOIN setlists s ON s.id = i.setlist_id WHERE i.setlist_id = ? AND s.org_id = ? ORDER BY i.position`, [s.id, orgId]);
     const songIds = [...new Set(items.filter((i) => i.song_id).map((i) => i.song_id))];
+    const open = songOpen('s', [orgId]);
     const songs = new Map(songIds.length
-      ? (await store.all(`SELECT id, title, artist, language, org_id FROM songs WHERE id IN (${inList(songIds)}) AND (org_id IS NULL OR org_id = ?)`, [...songIds, orgId])).map((x) => [x.id, x])
+      ? (await store.all(`SELECT s.id, s.title, s.artist, s.language, s.org_id FROM songs s WHERE s.id IN (${inList(songIds)}) AND (s.org_id IS NULL OR s.org_id = ?) AND ${open.sql}`, [...songIds, orgId, ...open.params])).map((x) => [x.id, x])
       : []);
     // Which songs have Nepali words, so the editor offers Devanagari / Roman / both for them.
     const nepali = new Set(songIds.length
@@ -389,7 +391,8 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
     const name = str(body.name, { name: 'name', min: 1, max: 100 });
     const date = serviceDate(body.service_date);
     const id = randomId();
-    await store.tx(async (t) => {
+    await setlistLimit(user);
+    await orgTx(store, user, m.org_id, 'setlist.edit', async (t) => {
       const { n } = await t.get('SELECT COUNT(*) AS n FROM setlists WHERE org_id = ?', [m.org_id]);
       if (Number(n) >= LIMITS.setlistsPerOrg) throw new HttpError(409, `A church can keep at most ${LIMITS.setlistsPerOrg} setlists`, 'limit_reached');
       await t.run('INSERT INTO setlists (id, org_id, name, service_date, created_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)', [id, m.org_id, name, date, user.id, Date.now()]);
@@ -410,7 +413,8 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
     if ('name' in body) set.name = str(body.name, { name: 'name', min: 1, max: 100 });
     if ('service_date' in body) set.service_date = serviceDate(body.service_date);
     if (!Object.keys(set).length) throw bad('Nothing to change: send name or service_date');
-    await store.tx(async (t) => {
+    await setlistLimit(user);
+    await orgTx(store, user, m.org_id, 'setlist.edit', async (t) => {
       const before = await setlistRow(t, m.org_id, params.id);
       const cols = Object.keys(set);
       await t.run(`UPDATE setlists SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ? AND org_id = ?`,
@@ -423,7 +427,8 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
 
   r.delete('/api/orgs/:orgId/setlists/:id', auth(async ({ res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'setlist.edit');
-    await store.tx(async (t) => {
+    await setlistLimit(user);
+    await orgTx(store, user, m.org_id, 'setlist.edit', async (t) => {
       const s = await setlistRow(t, m.org_id, params.id);
       await t.run('DELETE FROM setlist_items WHERE setlist_id IN (SELECT id FROM setlists WHERE id = ? AND org_id = ?)', [s.id, m.org_id]);
       await t.run('DELETE FROM setlists WHERE id = ? AND org_id = ?', [s.id, m.org_id]);
@@ -432,8 +437,14 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
     sendJson(res, 200, { ok: true });
   }));
 
-  /** Check a client's item list against this org's data; returns clean rows. */
-  async function cleanItems(q, orgId, items) {
+  /**
+   * Check a client's item list against this org's data; returns clean rows.
+   * What the setlist already holds (`saved`) may have gone since: a hymn taken
+   * out of its hymnal, an order or a recording that moved. That never stops the
+   * rest from being edited: such a song stays, shown as missing, and such a
+   * pick goes back to the usual one. Anything newly sent must be there.
+   */
+  async function cleanItems(q, orgId, items, saved = []) {
     if (!Array.isArray(items)) throw bad('items must be a list');
     if (items.length > LIMITS.itemsPerSetlist) throw bad(`A setlist can hold at most ${LIMITS.itemsPerSetlist} items`);
     const rows = items.map((it, i) => {
@@ -460,21 +471,27 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
     const ids = (key) => [...new Set(rows.map((x) => x[key]).filter(Boolean))];
     const songIds = ids('song_id');
     if (songIds.length) {
-      const ok = new Set((await q.all(`SELECT id FROM songs WHERE id IN (${inList(songIds)}) AND (org_id IS NULL OR org_id = ?)`, [...songIds, orgId])).map((x) => x.id));
+      const open = songOpen('s', [orgId]);
+      const ok = new Set((await q.all(`SELECT s.id FROM songs s WHERE s.id IN (${inList(songIds)}) AND (s.org_id IS NULL OR s.org_id = ?) AND ${open.sql}`, [...songIds, orgId, ...open.params])).map((x) => x.id));
+      for (const x of saved) ok.add(x.song_id);
       const i = rows.findIndex((x) => x.song_id && !ok.has(x.song_id));
       if (i >= 0) throw bad(`items[${i}].song_id: song not found`);
     }
+    /** A pick that isn't (any more) one of that song's: null if it was saved with it, else 400. */
+    const checkPicks = (key, songOf, message) => rows.forEach((x, i) => {
+      if (!x[key] || songOf.get(x[key]) === x.song_id) return;
+      if (!saved.some((was) => was.song_id === x.song_id && was[key] === x[key])) throw bad(`items[${i}].${key}: ${message}`);
+      x[key] = null;
+    });
     const arrIds = ids('arrangement_id');
     if (arrIds.length) {
       const songOf = new Map((await q.all(`SELECT id, song_id FROM song_arrangements WHERE id IN (${inList(arrIds)}) AND (org_id IS NULL OR org_id = ?)`, [...arrIds, orgId])).map((x) => [x.id, x.song_id]));
-      const i = rows.findIndex((x) => x.arrangement_id && songOf.get(x.arrangement_id) !== x.song_id);
-      if (i >= 0) throw bad(`items[${i}].arrangement_id: arrangement not found for that song`);
+      checkPicks('arrangement_id', songOf, 'arrangement not found for that song');
     }
     const srcIds = ids('source_id');
     if (srcIds.length) {
       const songOf = new Map((await q.all(`SELECT id, song_id FROM song_sources WHERE id IN (${inList(srcIds)})`, srcIds)).map((x) => [x.id, x.song_id]));
-      const i = rows.findIndex((x) => x.source_id && songOf.get(x.source_id) !== x.song_id);
-      if (i >= 0) throw bad(`items[${i}].source_id: source not found for that song`);
+      checkPicks('source_id', songOf, 'source not found for that song');
     }
     return rows;
   }
@@ -482,19 +499,19 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
   r.put('/api/orgs/:orgId/setlists/:id/items', auth(async ({ req, res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'setlist.edit');
     const { items } = await readJson(req);
-    await store.tx(async (t) => {
+    await setlistLimit(user);
+    await orgTx(store, user, m.org_id, 'setlist.edit', async (t) => {
       const s = await setlistRow(t, m.org_id, params.id);
-      // Touch the setlist first: on Postgres this locks its row, so two saves at once run one after the other.
       await t.run('UPDATE setlists SET updated_at = ? WHERE id = ? AND org_id = ?', [Date.now(), s.id, m.org_id]);
-      const rows = await cleanItems(t, m.org_id, items);
-      const before = (await t.get('SELECT COUNT(*) AS n FROM setlist_items WHERE setlist_id = ?', [s.id])).n;
+      const saved = await t.all('SELECT song_id, arrangement_id, source_id FROM setlist_items WHERE setlist_id = ?', [s.id]);
+      const rows = await cleanItems(t, m.org_id, items, saved);
       await t.run('DELETE FROM setlist_items WHERE setlist_id = ?', [s.id]);
       for (const [pos, x] of rows.entries()) {
         await t.run('INSERT INTO setlist_items (id, setlist_id, position, kind, song_id, arrangement_id, source_id, usfm_ref, text, script) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           [randomId(), s.id, pos, x.kind, x.song_id, x.arrangement_id, x.source_id, x.usfm_ref, x.text, x.script]);
       }
       await audit(t, { orgId: m.org_id, userId: user.id, action: 'setlist.items.replace', targetType: 'setlist', targetId: s.id,
-        details: { name: s.name, before: Number(before), after: rows.length, kinds: rows.map((x) => x.kind) } });
+        details: { name: s.name, before: saved.length, after: rows.length, kinds: rows.map((x) => x.kind) } });
     });
     sendJson(res, 200, await setlistDto(m.org_id, params.id));
   }));

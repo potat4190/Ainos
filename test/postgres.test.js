@@ -22,7 +22,8 @@ import { deleteAccount } from '../server/account-routes.js';
 import { importHymnal, removeHymnal, hymnSongId } from '../server/hymnal-import.js';
 import { parseHymnLinks, linkHymns } from '../server/hymn-links.js';
 import { Catalog } from '../server/catalog.js';
-import { createSearch, sectionText } from '../server/search.js';
+import { createSearch } from '../server/search.js';
+import { sectionText } from '../server/util.js';
 import { deleteOrg } from '../server/org-wipe.js';
 import { referenceName } from '../public/js/bible-ref.js';
 

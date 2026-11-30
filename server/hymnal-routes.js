@@ -45,6 +45,7 @@ export function register({ r, store, auth, catalog }) {
       prev: prev?.n == null ? null : Number(prev.n),
       next: next?.n == null ? null : Number(next.n),
       song: { id: entry.id, title: entry.title, artist: entry.artist, language: entry.language },
+      org_song: entry.org_id !== null, // a church's own hymn, not the catalog's
       ...lyrics,
     });
   }));

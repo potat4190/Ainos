@@ -15,7 +15,7 @@ const BOOKS = [
   ['2KI', '2 Kings', '2kgs', '२ राजा', '२ राजाहरू'], ['1CH', '1 Chronicles', '', '१ इतिहास'], ['2CH', '2 Chronicles', '', '२ इतिहास'],
   ['EZR', 'Ezra', '', 'एज्रा'], ['NEH', 'Nehemiah', '', 'नहेम्याह'], ['EST', 'Esther', '', 'एस्तर'], ['JOB', 'Job', 'jb', 'अय्यूब'],
   ['PSA', 'Psalm', 'psalms ps pss psm', 'भजनसंग्रह', 'भजनसङ्ग्रह'], ['PRO', 'Proverbs', 'prv', 'हितोपदेश'], ['ECC', 'Ecclesiastes', '', 'उपदेशक'],
-  ['SNG', 'Song of Songs', 'songofsolomon sos', 'श्रेष्ठगीत'], ['ISA', 'Isaiah', '', 'यशैया'], ['JER', 'Jeremiah', 'jr', 'यर्मिया'],
+  ['SNG', 'Song of Songs', 'songofsolomon sos', 'श्रेष्ठगीत'], ['ISA', 'Isaiah', 'is', 'यशैया'], ['JER', 'Jeremiah', 'jr', 'यर्मिया'],
   ['LAM', 'Lamentations', '', 'विलाप'], ['EZK', 'Ezekiel', '', 'इजकिएल'], ['DAN', 'Daniel', 'dn', 'दानिएल', 'दानियल'], ['HOS', 'Hosea', '', 'होशे'],
   ['JOL', 'Joel', 'jl', 'योएल'], ['AMO', 'Amos', '', 'आमोस'], ['OBA', 'Obadiah', '', 'ओबदिया'], ['JON', 'Jonah', 'jnh', 'योना'],
   ['MIC', 'Micah', '', 'मीका'], ['NAM', 'Nahum', '', 'नहूम'], ['HAB', 'Habakkuk', '', 'हबकूक'], ['ZEP', 'Zephaniah', '', 'सपन्याह'],
@@ -55,10 +55,15 @@ const USFM = /^([1-3]?[A-Z]{2,3})\.(\d{1,3})(?:\.(\d{1,3})(?:-(\d{1,3}))?)?$/i;
 // Book (with its number, as 1, 1st or a Roman numeral), chapter, verse, last verse.
 const WRITTEN = /^((?:[1-3](?:st|nd|rd)?\s*)?[\p{L}\p{M}][\p{L}\p{M}.\s]*?)[.\s]*(\d{1,3})(?:\s*[:.\s]\s*(\d{1,3})(?:\s*[-‐-―]\s*(\d{1,3}))?)?$/iu;
 
+// "Jude 3-5": verses of a book with one chapter.
+const ONE_CHAPTER_VERSES = /^((?:[1-3](?:st|nd|rd)?\s*)?[\p{L}\p{M}][\p{L}\p{M}.\s]*?)[.\s]*(\d{1,3})\s*[-\u2010-\u2015]\s*(\d{1,3})$/iu;
+
 /** A reference as written to USFM form ("Psalm 23:1-3" → "PSA.23.1-3"), or null when it isn't one. */
 export function parseReference(text) {
   const q = westernDigits(text).trim().replace(/\s+/g, ' ');
   if (!q || q.length > 40) return null;
+  const verses = ONE_CHAPTER_VERSES.exec(q);
+  if (verses && ONE_CHAPTER.has(bookCode(verses[1]))) return parseReference(`${verses[1]} 1:${verses[2]}-${verses[3]}`);
   const m = USFM.exec(q) || WRITTEN.exec(q);
   const code = m && bookCode(m[1]);
   if (!code) return null;

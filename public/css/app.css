@@ -430,7 +430,9 @@ dialog h2 { margin-bottom: 16px; }
   .btn-sm, .chip { min-height: 44px; }
   .avatar { width: 44px; height: 44px; }
   .lang-select { height: 44px; }
-  .topbar-search input { height: 44px; }
+  .topbar-search input { height: 44px; min-width: 0; }
+  /* Search needs the room; the song language is in Settings too. */
+  .topbar-search:not([hidden]) + .topbar-user .lang-picker { display: none; }
   .actionbar .icon-btn { width: 44px; height: 44px; }
   .demo-banner { margin: 8px 16px 0; padding: 4px 4px 4px 12px; font-size: 12.5px; gap: 8px; }
   .demo-banner > .icon { display: none; }

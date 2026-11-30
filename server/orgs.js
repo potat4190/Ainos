@@ -66,14 +66,30 @@ export async function requireRole(store, user, orgId, permission) {
 /**
  * Touch the org row first: on Postgres this locks it, so two admins demoting
  * each other at once run one after the other and the last-admin check holds.
+ * → whether the church (still) exists
  */
-export const lockOrg = (t, orgId) => t.run('UPDATE orgs SET created_at = created_at WHERE id = ?', [orgId]);
+export const lockOrg = async (t, orgId) => (await t.run('UPDATE orgs SET created_at = created_at WHERE id = ?', [orgId])).changes > 0;
+
+/** The same for an account: 401 when it has just been deleted. Lock the user before any church. */
+export async function lockUser(t, userId) {
+  if (!(await t.run('UPDATE users SET created_at = created_at WHERE id = ?', [userId])).changes) throw new HttpError(401, 'Not logged in', 'unauthorized');
+}
+
+/**
+ * Write to a church: fn(t, membership) in a transaction that holds the church's
+ * row and reads the user's role again, so a person removed (or a church
+ * deleted) after the route's first check writes nothing.
+ */
+export const orgTx = (store, user, orgId, permission, fn) => store.tx(async (t) => {
+  await lockOrg(t, orgId);
+  return fn(t, await requireRole(t, user, orgId, permission));
+});
 
 /** 409 when taking `member` ({ role }) out of the admin role would leave the church without one. */
-export async function keepAnAdmin(t, orgId, member) {
+export async function keepAnAdmin(t, orgId, member, message = 'A church needs at least one admin: make someone else an admin first') {
   if (member.role !== 'admin') return;
   const { n } = await t.get("SELECT COUNT(*) AS n FROM org_members WHERE org_id = ? AND role = 'admin'", [orgId]);
-  if (Number(n) <= 1) throw new HttpError(409, 'A church needs at least one admin: make someone else an admin first', 'last_admin');
+  if (Number(n) <= 1) throw new HttpError(409, message, 'last_admin');
 }
 
 /** What a role may do, for the UI (the server checks again on every request). */

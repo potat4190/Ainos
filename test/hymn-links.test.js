@@ -21,7 +21,7 @@ const video = (id, over = {}) => ({
 
 test('a list of numbers and links is read in the forms people write it', () => {
   const { links, problems } = parseHymnLinks([
-    '﻿Hymn number, Link',
+    '\uFEFFHymn number, Link',
     '# from the printed book',
     `1, https://youtu.be/${vid(1)}`,
     `#2\thttps://www.youtube.com/watch?v=${vid(2)}&t=3s`,
@@ -127,5 +127,34 @@ test('the script says what is wrong with a list before it opens a database', () 
     assert.match(run('sample-hymnal', list), /No database at/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('numbers with a dot or a bracket, titles before the link, and headers with digits', () => {
+  const read = (text) => parseHymnLinks(text);
+  const { links, problems } = read([
+    'Hymnal 2024, number and link', // a header: no hymn number in front, no link
+    `1. Wonderfully ${vid(1)}`, // an 11-letter title word is not the video
+    `2) https://youtu.be/${vid(2)}`,
+    `3: Wonderfully https://youtu.be/${vid(3)}`,
+    `4 - ${vid(4)}`,
+    `५. ${vid(5)}`,
+  ].join('\n'));
+  assert.deepEqual(problems, []);
+  assert.deepEqual(links.map((l) => [l.number, l.videoId]), [1, 2, 3, 4, 5].map((n) => [n, vid(n)]));
+  assert.equal(read(`1, Wonderfully https://example.com/x`).problems.length, 1, 'a link it can’t read is not passed over for a word');
+  assert.equal(read(`Hymnal 2024, https://youtu.be/${vid(1)}`).problems.length, 1, 'a line with a link is not a header');
+});
+
+test('a Postgres database is written to only with --yes, and is named without its password', async () => {
+  const { databaseName, openStore } = await import('../scripts/open-store.js');
+  const url = 'postgres://ainos_app.projectref:s3cret@db.example.com:6543/postgres';
+  assert.equal(databaseName(url), 'ainos_app.projectref@db.example.com:6543/postgres');
+  const held = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = url;
+  try {
+    await assert.rejects(openStore({ write: true }), (err) => /--yes/.test(err.message) && /projectref@db\.example\.com/.test(err.message) && !/s3cret/.test(err.message));
+  } finally {
+    if (held === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = held;
   }
 });

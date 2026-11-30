@@ -8,28 +8,33 @@ import { isAdmin } from './admin.js';
 import { audit } from './audit.js';
 import { str } from './validate.js';
 import { inList } from './store.js';
-import { lockOrg, keepAnAdmin } from './orgs.js';
+import { lockOrg, lockUser, keepAnAdmin } from './orgs.js';
 
 export function register(ctx) {
   const { r, store, auth, adminIds, isSecure, trustProxy, hub } = ctx;
   const secureOf = (req) => ({ secure: isSecure(req, { trustProxy }) });
 
+  const wrongPassword = () => new HttpError(403, 'That isn’t your password', 'wrong_password');
+
   /**
    * 403 unless `password` is the user's own. A stolen session can't be used to
    * guess it: 5 tries a minute and 30 a day per account, shared by every route
    * that asks. 403, not 401: the session is fine, and a 401 signs the app out.
+   * → the password's hash, to check under a lock that it hasn't changed since
    */
   async function confirmPassword(user, password) {
     await rateLimit(store, `user:${user.id}:password`, { limit: 5, windowSec: 60, message: 'Too many password tries, wait a minute' });
     await rateLimit(store, `user:${user.id}:password`, { limit: 30, windowSec: 86_400, message: 'Too many password tries today, try again tomorrow' });
     const row = await store.get('SELECT password_hash FROM users WHERE id = ?', [user.id]);
     if (typeof password !== 'string' || password.length > 200 || !row || !(await verifyPassword(password, row.password_hash))) {
-      throw new HttpError(403, 'That isn’t your password', 'wrong_password');
+      throw wrongPassword();
     }
+    return row.password_hash;
   }
 
   r.patch('/api/me', auth(noDemo(async ({ req, res, user }) => {
     const name = str((await readJson(req)).display_name, { name: 'display_name', min: 1, max: 40 });
+    await rateLimit(store, `user:${user.id}:profile`, { limit: 60, windowSec: 3600, message: 'Too many changes, try again later' });
     await store.run('UPDATE users SET display_name = ? WHERE id = ?', [name, user.id]);
     sendJson(res, 200, { ok: true, display_name: name });
   })));
@@ -38,14 +43,16 @@ export function register(ctx) {
   r.post('/api/me/password', auth(noDemo(async ({ req, res, user }) => {
     const body = await readJson(req);
     validateCredentials(user.username, body.new_password);
-    await confirmPassword(user, body.password);
+    const old = await confirmPassword(user, body.password);
     const hash = await hashPassword(body.new_password);
-    await store.tx(async (t) => {
-      await t.run('UPDATE users SET password_hash = ? WHERE id = ?', [hash, user.id]);
+    // All or nothing, and only over the password that was confirmed: of two changes at once, one wins.
+    const token = await store.tx(async (t) => {
+      const { changes } = await t.run('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?', [hash, user.id, old]);
+      if (!changes) throw wrongPassword();
       await t.run('DELETE FROM sessions WHERE user_id = ?', [user.id]);
+      return createSession(t, user.id);
     });
     hub.drop(user.id);
-    const token = await createSession(store, user.id);
     sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(token, secureOf(req)) });
   })));
 
@@ -71,13 +78,15 @@ export function register(ctx) {
 
 /** Delete a user inside a transaction. 409 last_admin if a church would be left without an admin. */
 export async function deleteAccount(t, userId) {
+  // The account first: nobody joins or makes a church with it meanwhile (lockUser there too).
+  await lockUser(t, userId);
   // Sorted, so two deletions lock their shared churches in the same order.
-  const orgs = (await t.all('SELECT org_id FROM org_members WHERE user_id = ?', [userId])).map((x) => x.org_id).sort();
+  const orgs = (await t.all('SELECT org_id FROM org_members WHERE user_id = ? UNION SELECT id FROM orgs WHERE created_by = ?', [userId, userId])).map((x) => x.org_id).sort();
   for (const orgId of orgs) {
-    await lockOrg(t, orgId);
-    const member = await t.get('SELECT role FROM org_members WHERE org_id = ? AND user_id = ?', [orgId, userId]);
+    if (!(await lockOrg(t, orgId))) continue; // deleted a moment ago
+    const member = await t.get('SELECT m.role, o.name FROM org_members m JOIN orgs o ON o.id = m.org_id WHERE m.org_id = ? AND m.user_id = ?', [orgId, userId]);
     if (!member) continue;
-    await keepAnAdmin(t, orgId, member);
+    await keepAnAdmin(t, orgId, member, `You are the only admin of ${member.name}: make someone else an admin there, or delete the church, first`);
     await t.run('DELETE FROM org_members WHERE org_id = ? AND user_id = ?', [orgId, userId]);
     await audit(t, { orgId, action: 'member.account_deleted', targetType: 'user', details: { role: member.role } });
   }
@@ -99,5 +108,6 @@ export async function deleteAccount(t, userId) {
   for (const table of ['sessions', 'liked_tracks', 'followed_artists', 'streams', 'generated_playlists', 'user_settings']) {
     await t.run(`DELETE FROM ${table} WHERE user_id = ?`, [userId]);
   }
+  await t.run('DELETE FROM rate_limits WHERE key LIKE ? OR key LIKE ?', [`user:${userId}:%`, `scripture:user:${userId}/%`]);
   await t.run('DELETE FROM users WHERE id = ?', [userId]);
 }

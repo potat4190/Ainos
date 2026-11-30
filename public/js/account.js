@@ -70,7 +70,9 @@ async function deleteAccount() {
     danger: true,
     submitLabel: t('acDeleteConfirm'),
     fields: [{ name: 'password', type: 'password', label: t('acDeletePassword'), max: 200, required: true, autocomplete: 'current-password' }],
-    onSubmit: (v) => api.del('/api/me', v),
+    onSubmit: (v) => api.del('/api/me', v).catch((err) => {
+      throw err.code === 'last_admin' ? new Error(err.message) : err; // the server's words name the church
+    }),
   });
   if (!done) return;
   await forgetThisDevice();

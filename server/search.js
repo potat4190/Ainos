@@ -9,9 +9,9 @@
 // that hymnal to be open to them (server/hymnals.js).
 import { words, searchScore } from './catalog.js';
 import { inList } from './store.js';
-import { searchText, fold } from './util.js';
+import { fold, sectionText } from './util.js';
 import { memberOrgIds } from './orgs.js';
-import { visibleTo } from './hymnals.js';
+import { visibleTo, songOpen } from './hymnals.js';
 import { THEMES, THEME_WORDS } from './songs.js';
 import { splitLines } from './church-common.js';
 import { parseReference, referenceName, overlaps } from '../public/js/bible-ref.js';
@@ -21,15 +21,21 @@ import { hasDevanagari, romanize } from '../public/js/translit.js';
 const MAX_TERMS = 8;
 const MIN_LETTERS = 3; // shorter queries would match words in every song
 const MAX_ROWS = 400; // lyric sections looked at for one query
-const MAX_TITLES = 100;
+const MAX_TITLES = 8000; // hymns and church songs whose titles are looked at
 const MAX_LOADED = 80; // of the songs found, how many are looked at closely
 const MAX_SONGS = 8; // songs added to the ones found by title
 const MAX_SONGBOOK = 12;
 
-/** What song_sections.folded holds: a section's words to match on, Nepali ones in Roman letters too. */
-export function sectionText(lines) {
-  const text = lines.join(' ');
-  return searchText(text, hasDevanagari(text) ? romanize(text) : '');
+// A title as it may be typed: itself, and a Nepali one in Roman letters too. Kept, since
+// every search looks at the same ones.
+const typedTitles = new Map();
+function typedTitle(title) {
+  if (!hasDevanagari(title)) return title;
+  if (!typedTitles.has(title)) {
+    if (typedTitles.size >= 20_000) typedTitles.clear();
+    typedTitles.set(title, `${title} ${romanize(title)}`);
+  }
+  return typedTitles.get(title);
 }
 
 /**
@@ -62,12 +68,16 @@ export function lyricMatch(terms, lines) {
   return best;
 }
 
+const NOT_A_THEME = new Set(['song', 'songs', 'hymn', 'hymns', 'theme', 'themes']);
+
 /** The themes a query names: "advent", "Thanksgiving", "Christmas songs", "क्रिसमस", or the start of one. */
 export function queryThemes(q) {
-  const key = words(q).filter((w) => w !== 'song' && w !== 'songs' && w !== 'hymns' && w !== 'theme').join(' ');
+  const plain = (s) => words(s.replace(/['’]/g, '')); // "Lord's Supper" is listed as "lords supper"
+  const key = plain(q).filter((w) => !NOT_A_THEME.has(w)).join(' ');
   if ([...key].length < MIN_LETTERS) return [];
-  const starts = (w) => w === key || ([...key].length > MIN_LETTERS && w.startsWith(key));
-  return THEMES.filter((theme) => [theme, ...(THEME_WORDS[theme] || [])].some((w) => starts(fold(w))));
+  // Half typed is enough, but not a whole word of a longer name: "holy" isn't "holy spirit".
+  const starts = (w) => w === key || ([...key].length > MIN_LETTERS && w.startsWith(key) && w[key.length] !== ' ');
+  return THEMES.filter((theme) => [theme, ...(THEME_WORDS[theme] || [])].some((w) => starts(plain(w).join(' '))));
 }
 
 /** SQL condition: `column` is empty (global) or one of these churches. */
@@ -82,9 +92,11 @@ export function createSearch({ store, catalog }) {
     if ([...terms.join('')].length < MIN_LETTERS) return [];
     const section = globalOr('x.org_id', orgIds);
     const song = globalOr('s.org_id', orgIds);
+    const open = songOpen('s', orgIds);
     const rows = await store.all(`SELECT x.song_id, x.lines, x.org_id FROM song_sections x JOIN songs s ON s.id = x.song_id
-      WHERE ${section.sql} AND ${song.sql} AND ${terms.map(() => 'x.folded LIKE ?').join(' AND ')} ORDER BY x.song_id, x.id LIMIT ${MAX_ROWS}`,
-    [...section.params, ...song.params, ...terms.map((w) => `%${w}%`)]);
+      WHERE ${section.sql} AND ${song.sql} AND ${open.sql} AND ${terms.map(() => 'x.folded LIKE ?').join(' AND ')}
+      ORDER BY CASE WHEN x.folded LIKE ? THEN 0 ELSE 1 END, x.song_id, x.id LIMIT ${MAX_ROWS}`, // the words one after the other come first
+    [...section.params, ...song.params, ...open.params, ...terms.map((w) => `% ${w}%`), `% ${terms.join(' ')}%`]);
     const out = [];
     for (const r of rows) {
       const { rank, line } = lyricMatch(terms, splitLines(r.lines));
@@ -114,11 +126,12 @@ export function createSearch({ store, catalog }) {
   /** Titles of the songs search_index doesn't hold: hymns, and the churches' own songs. */
   async function byTitle(terms, orgIds) {
     const own = orgIds.length ? `s.org_id IN (${inList(orgIds)}) OR ` : '';
+    const open = songOpen('s', orgIds);
+    // Compared here, not in SQL, which can't fold accents or write Nepali in Roman letters.
     const rows = await store.all(`SELECT s.id, s.title, s.artist FROM songs s
-      WHERE (${own}(s.org_id IS NULL AND EXISTS (SELECT 1 FROM hymnal_entries e WHERE e.song_id = s.id)))
-        AND ${terms.map(() => '(LOWER(s.title) LIKE ? OR LOWER(s.artist) LIKE ?)').join(' AND ')} ORDER BY s.title, s.id LIMIT ${MAX_TITLES}`,
-    [...orgIds, ...terms.flatMap((w) => [`%${w}%`, `%${w}%`])]);
-    return rows.map((r) => ({ song_id: r.id, score: searchScore(terms, r.title, r.artist), match: null }))
+      WHERE (${own}(s.org_id IS NULL AND EXISTS (SELECT 1 FROM hymnal_entries e WHERE e.song_id = s.id))) AND ${open.sql} ORDER BY s.id LIMIT ${MAX_TITLES}`,
+    [...orgIds, ...open.params]);
+    return rows.map((r) => ({ song_id: r.id, score: searchScore(terms, typedTitle(r.title), r.artist), match: null }))
       .filter((x) => x.score > 0).map((x) => ({ ...x, score: 60 + x.score }));
   }
 
@@ -131,18 +144,13 @@ export function createSearch({ store, catalog }) {
     return rows.map((r) => ({ song_id: r.song_id, score: 1000, match: null }));
   }
 
-  /** The hymnals these songs are in: song id → { open: entries the user may open, all: how many entries }. */
+  /** Where these songs are in the hymnals the user may open: song id → { id, name, number }. */
   async function hymnalPlaces(songIds, orgIds) {
     const v = visibleTo(orgIds);
-    const rows = await store.all(`SELECT e.song_id, e.number, h.id, h.name, CASE WHEN ${v.sql} THEN 1 ELSE 0 END AS may_open
-      FROM hymnal_entries e JOIN hymnals h ON h.id = e.hymnal_id WHERE e.song_id IN (${inList(songIds)}) ORDER BY h.name, e.number`, [...v.params, ...songIds]);
+    const rows = await store.all(`SELECT e.song_id, e.number, h.id, h.name FROM hymnal_entries e JOIN hymnals h ON h.id = e.hymnal_id
+      WHERE e.song_id IN (${inList(songIds)}) AND ${v.sql} ORDER BY h.name, e.number`, [...songIds, ...v.params]);
     const out = new Map();
-    for (const r of rows) {
-      if (!out.has(r.song_id)) out.set(r.song_id, { open: [], all: 0 });
-      const place = out.get(r.song_id);
-      place.all++;
-      if (Number(r.may_open) === 1) place.open.push({ id: r.id, name: r.name, number: Number(r.number) });
-    }
+    for (const r of rows) if (!out.has(r.song_id)) out.set(r.song_id, { id: r.id, name: r.name, number: Number(r.number) });
     return out;
   }
 
@@ -172,9 +180,10 @@ export function createSearch({ store, catalog }) {
     if (!best.size) return base;
     const top = [...best.values()].sort((a, b) => b.score - a.score).slice(0, MAX_LOADED);
     const ids = top.map((f) => f.song_id);
-    const song = globalOr('org_id', orgIds);
+    const song = globalOr('s.org_id', orgIds);
+    const open = songOpen('s', orgIds);
     const [rows, places, sources] = await Promise.all([
-      store.all(`SELECT id, title, artist, language, org_id FROM songs WHERE id IN (${inList(ids)}) AND ${song.sql}`, [...ids, ...song.params]),
+      store.all(`SELECT s.id, s.title, s.artist, s.language, s.org_id FROM songs s WHERE s.id IN (${inList(ids)}) AND ${song.sql} AND ${open.sql}`, [...ids, ...song.params, ...open.params]),
       hymnalPlaces(ids, orgIds),
       catalog.sourcesBySong(ids),
     ]);
@@ -187,12 +196,11 @@ export function createSearch({ store, catalog }) {
     for (const f of ranked) {
       const s = byId.get(f.song_id);
       const place = places.get(f.song_id);
-      // A hymn of hymnals the user may not open stays hidden, as it is in the hymnbook.
-      if (!s || (place && !place.open.length)) continue;
+      if (!s) continue; // not the user's to see
       if (s.org_id === null && sources.get(s.id)?.length) {
-        if (songs.length < MAX_SONGS) songs.push({ ...catalog.songSummary(s, sources.get(s.id)), ...(f.match && { match: f.match }), ...(place && { hymnal: place.open[0] }) });
+        if (songs.length < MAX_SONGS) songs.push({ ...catalog.songSummary(s, sources.get(s.id)), ...(f.match && { match: f.match }), ...(place && { hymnal: place }) });
       } else if (songbook.length < MAX_SONGBOOK) {
-        songbook.push({ id: s.id, name: s.title, artist: { name: s.artist }, language: s.language, match: f.match, hymnal: place?.open[0] ?? null, org_id: s.org_id ?? f.org_id ?? null });
+        songbook.push({ id: s.id, name: s.title, artist: { name: s.artist }, language: s.language, match: f.match, hymnal: place ?? null, org_id: s.org_id ?? f.org_id ?? null });
       }
     }
     const orgs = [...new Set(songbook.map((s) => s.org_id).filter(Boolean))];
@@ -202,5 +210,12 @@ export function createSearch({ store, catalog }) {
     return base;
   }
 
-  return { search };
+  /** Rewrite folded words stored by older versions (they don't start with a space). */
+  async function foldSections() {
+    const rows = await store.all("SELECT id, lines, folded FROM song_sections WHERE folded NOT LIKE ' %' LIMIT 5000");
+    for (const r of rows) await store.run('UPDATE song_sections SET folded = ? WHERE id = ? AND folded = ?', [sectionText(splitLines(r.lines)), r.id, r.folded]);
+    return rows.length;
+  }
+
+  return { search, foldSections };
 }

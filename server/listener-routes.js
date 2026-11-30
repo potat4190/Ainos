@@ -2,7 +2,8 @@
 // Owner: Phases 3-4 (search, YouTube, lyrics). Registered by createApp (server/app.js) with the shared context.
 import { HttpError, sendJson, readJson } from './http.js';
 import { inList } from './store.js';
-import { memberOrgIds, requireRole } from './orgs.js';
+import { memberOrgIds, requireRole, orgTx } from './orgs.js';
+import { songOpen } from './hymnals.js';
 import { assertAdmin } from './admin.js';
 import { audit } from './audit.js';
 import { int, oneOf, str, youtubeId } from './validate.js';
@@ -85,9 +86,11 @@ export function register({ r, store, auth, catalog, adminIds, youtube }) {
   // ("yt:<source id>") can be shown and played on any device (spec 3.4 Connect).
   r.get('/api/sources/:id', auth(async ({ res, user, params }) => {
     const id = params.id;
+    const orgIds = await memberOrgIds(store, user);
+    const open = songOpen('s', orgIds);
     const row = typeof id === 'string' && id.length <= 64
-      ? await store.get('SELECT s.id, s.title, s.artist, s.language, s.org_id FROM song_sources ss JOIN songs s ON s.id = ss.song_id WHERE ss.id = ?', [id]) : null;
-    if (!row || (row.org_id !== null && !(await memberOrgIds(store, user)).includes(row.org_id))) throw new HttpError(404, 'Source not found', 'not_found');
+      ? await store.get(`SELECT s.id, s.title, s.artist, s.language, s.org_id FROM song_sources ss JOIN songs s ON s.id = ss.song_id WHERE ss.id = ? AND ${open.sql}`, [id, ...open.params]) : null;
+    if (!row || (row.org_id !== null && !orgIds.includes(row.org_id))) throw new HttpError(404, 'Source not found', 'not_found');
     const source = (await catalog.sourcesBySong([row.id])).get(row.id).find((x) => x.id === id);
     if (!source) throw new HttpError(404, 'Source not found', 'not_found'); // unavailable, or YouTube's data is gone
     sendJson(res, 200, { song: { id: row.id, name: row.title, artist: { name: row.artist }, language: row.language }, source });
@@ -96,9 +99,10 @@ export function register({ r, store, auth, catalog, adminIds, youtube }) {
   // Timings for one recording, as far as the user may see them (global + their orgs').
   r.get('/api/sources/:id/timings', auth(async ({ res, user, params, query }) => {
     const id = params.id;
+    const orgIds = await memberOrgIds(store, user);
+    const open = songOpen('s', orgIds);
     const source = typeof id === 'string' && id.length <= 64
-      ? await store.get('SELECT ss.id, s.org_id FROM song_sources ss JOIN songs s ON s.id = ss.song_id WHERE ss.id = ?', [id]) : null;
-    const orgIds = source ? await memberOrgIds(store, user) : [];
+      ? await store.get(`SELECT ss.id, s.org_id FROM song_sources ss JOIN songs s ON s.id = ss.song_id WHERE ss.id = ? AND ${open.sql}`, [id, ...open.params]) : null;
     if (!source || (source.org_id !== null && !orgIds.includes(source.org_id))) throw new HttpError(404, 'Source not found');
     const timings = await timingsBySource(store, [source.id], orgIds, langParam(query));
     sendJson(res, 200, { source_id: source.id, timings: timings.get(source.id) });
@@ -168,8 +172,10 @@ export function register({ r, store, auth, catalog, adminIds, youtube }) {
     let membership = null;
     if (orgId !== null) membership = await requireRole(store, user, orgId, 'song.edit');
     else assertAdmin(user, adminIds);
-    // A church's song is only ever synced by that church.
-    if (source.song_org !== null && source.song_org !== (membership?.org_id ?? null)) throw new HttpError(404, 'Source not found', 'not_found');
+    // A church's song is only ever synced by that church, and a closed hymnal's hymns by nobody.
+    const open = songOpen('s', membership ? [membership.org_id] : []);
+    if ((source.song_org !== null && source.song_org !== (membership?.org_id ?? null))
+      || !(await store.get(`SELECT 1 AS x FROM songs s WHERE s.id = ? AND ${open.sql}`, [source.song_id, ...open.params]))) throw new HttpError(404, 'Source not found', 'not_found');
     const language = oneOf(body.language, LANGS, { name: 'language' });
     const offsetMs = body.offset_ms == null ? 0 : int(body.offset_ms, { name: 'offset_ms', min: -60_000, max: 60_000 });
     const arrangementId = body.arrangement_id == null || body.arrangement_id === '' ? null : str(body.arrangement_id, { name: 'arrangement_id', min: 1, max: 64 });
@@ -199,7 +205,8 @@ export function register({ r, store, auth, catalog, adminIds, youtube }) {
       if (!arr) throw bad('arrangement_id: arrangement not found for that song');
     }
 
-    await store.tx(async (t) => {
+    const write = membership ? (fn) => orgTx(store, user, membership.org_id, 'song.edit', fn) : (fn) => store.tx(fn);
+    await write(async (t) => {
       // Touch the source row first: on Postgres this locks it, so two saves for the same
       // recording run one after the other and the delete-then-insert leaves one row.
       await t.run('UPDATE song_sources SET available = available WHERE id = ?', [source.id]);

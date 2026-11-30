@@ -104,8 +104,16 @@ export function likedArt(cls = 'art') {
 }
 
 // ---------- toasts ----------
+/** Where a toast shows: in the open dialog, if there is one (the page behind it is covered), else in the page. */
+function toastRoot() {
+  const dlg = [...document.querySelectorAll('dialog[open]')].at(-1);
+  if (!dlg) return document.getElementById('toasts');
+  let root = dlg.querySelector(':scope > .toasts');
+  if (!root) dlg.append(root = h('div', { class: 'toasts', 'aria-live': 'polite' }));
+  return root;
+}
 export function toast(message, { error = false, ms = error ? 6000 : 2800 } = {}) {
-  const root = document.getElementById('toasts');
+  const root = toastRoot();
   const t = h('div', { class: `toast${error ? ' error' : ''}`, role: error ? 'alert' : 'status' }, message);
   root.append(t);
   setTimeout(() => t.remove(), ms);
@@ -236,23 +244,31 @@ export function formDialog({ title, intro, fields = [], submitLabel = t('save'),
       h('div', { class: 'dialog-actions' }, cancel, submit));
     const dlg = h('dialog', { class: wide ? 'dialog-wide' : null }, form);
     let result = null;
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault(); // the page's CSP has form-action 'self'; nothing is ever posted by the browser itself
-      if (submit.disabled) return;
-      const values = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.type === 'password' ? el.value : el.value.trim()]));
-      error.textContent = '';
-      submit.disabled = true;
+    let saving = null; // the submit under way: the dialog waits for its answer
+    const save = async (values) => {
       try {
         const out = await onSubmit?.(values);
         result = out === undefined ? values : out;
         dlg.close();
       } catch (err) {
-        error.textContent = errorText(err);
-        submit.disabled = false;
+        if (dlg.open) error.textContent = errorText(err);
+        else toast(errorText(err), { error: true }); // closed all the same (a second Escape)
       }
+    };
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault(); // the page's CSP has form-action 'self'; nothing is ever posted by the browser itself
+      if (saving) return;
+      const values = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.type === 'password' ? el.value : el.value.trim()]));
+      error.textContent = '';
+      submit.disabled = cancel.disabled = true;
+      saving = save(values);
+      await saving;
+      saving = null;
+      submit.disabled = cancel.disabled = false;
     });
     cancel.addEventListener('click', () => dlg.close());
-    dlg.addEventListener('close', () => { dlg.remove(); resolve(result); });
+    dlg.addEventListener('cancel', (e) => { if (saving) e.preventDefault(); }); // Escape
+    dlg.addEventListener('close', async () => { dlg.remove(); await saving; resolve(result); });
     document.body.append(dlg);
     dlg.showModal();
     const first = Object.values(inputs)[0];

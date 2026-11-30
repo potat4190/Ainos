@@ -264,7 +264,7 @@ export async function search(el, params, app) {
   const q = params.q || '';
   app.showSearch(q);
   const results = h('div');
-  el.append(results);
+  el.append(h('h1', { class: 'sr-only' }, t('navSearch')), results);
   if (!q.trim()) {
     const { genres, playlists, themes = [] } = await api.get('/api/browse/genres');
     if (themes.length) {

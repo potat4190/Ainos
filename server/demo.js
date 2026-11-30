@@ -3,6 +3,7 @@
 // playlists and listening history every time, picked from the catalog with a
 // seeded RNG. Timestamps are relative to the reset, so Home always shows
 // recent listening and Made For You has something to work from.
+import crypto from 'node:crypto';
 import { randomId, seededId, mulberry32, hashSeed } from './util.js';
 import { inList } from './store.js';
 import { wipeOrgContent } from './org-wipe.js';
@@ -23,6 +24,12 @@ const DAY = 24 * HOUR;
 /** Either shared demo account: everyone who clicks "Try the demo" is this user. */
 export const isDemo = (user) => DEMO_USERNAMES.includes(user?.username?.toLowerCase());
 export const isChurchDemo = (user) => user?.username?.toLowerCase() === CHURCH_DEMO_USERNAME;
+
+/**
+ * Who a rate limit counts for a signed-in user: the account; for a shared
+ * demo account this one session, so one visitor can't use up everyone's.
+ */
+export const limitKey = (user) => (isDemo(user) ? `demo:${crypto.createHash('sha256').update(user.token).digest('hex').slice(0, 24)}` : `user:${user.id}`);
 
 /** Throws 403 for a shared demo account; for actions that would reach other people or outlive the demo. */
 export function assertNotDemo(user) {

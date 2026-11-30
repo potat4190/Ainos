@@ -169,8 +169,8 @@ async function hymn(el, hymnalId, number, app) {
     ? h('button', { type: 'button', class: 'btn btn-primary hb-listen', onclick: () => app.playYouTube({ id: d.song.id, name: d.song.title, artist: { name: d.song.artist || d.hymnal.name }, language: d.song.language, sources: [video] }, video) },
       icon('play'), t('hbListen'))
     : h('button', { type: 'button', class: 'btn btn-ghost hb-listen', disabled: true, 'aria-describedby': 'hb-listen-note' }, icon('play'), t('hbListen'));
-  // A catalog admin gives a hymn its recording from its own page.
-  const addListen = !app.me?.is_admin || video ? null : h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: safely(async () => { if (await addVideo(d.song)) app.route(); }) }, icon('plus'), t('caAddVideo'));
+  // A catalog admin gives a hymn its recording from its own page (not a church's own hymn: its songs aren't the catalog's).
+  const addListen = !app.me?.is_admin || video || d.org_song ? null : h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: safely(async () => { if (await addVideo(d.song)) app.route(); }) }, icon('plus'), t('caAddVideo'));
   const listenNote = video ? null : h('span', { class: 'dim small', id: 'hb-listen-note' }, t('hbListenSoon'));
 
   // For people who run slides in a church: this hymn, in the script shown here.
@@ -219,9 +219,9 @@ async function hymn(el, hymnalId, number, app) {
     h('p', {}, h('a', { class: 'btn btn-ghost btn-sm', href: base }, t('hbBack'))));
   render();
 
-  // ← and → page through the book (not while typing in a field).
+  // ← and → page through the book (not while typing in a field, or with a dialog or menu open).
   const onKey = (e) => {
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || document.querySelector('dialog[open], .menu')) return;
     const n = e.key === 'ArrowLeft' ? d.prev : e.key === 'ArrowRight' ? d.next : null;
     if (n != null) { e.preventDefault(); location.hash = `${base}/${n}`; }
   };

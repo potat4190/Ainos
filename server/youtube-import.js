@@ -11,6 +11,7 @@ import { fold, randomId, searchText } from './util.js';
 import { audit } from './audit.js';
 import { songFromVideo } from './youtube.js';
 import { SONG_LANGUAGES } from './languages.js';
+import { splitLines, parseJson } from './church-common.js';
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'www.youtube-nocookie.com']);
@@ -102,6 +103,35 @@ async function saveCache(t, v, now) {
   [v.videoId, v.channelId ?? null, v.title, v.channelTitle ?? '', v.thumbnail, v.durationMs ?? null, v.defaultLanguage ?? null, now]);
 }
 
+/**
+ * A recording moves to another song: its timings stay only where that song
+ * has the very words they time (the same song under another title); they would
+ * run under the wrong lines otherwise. → how many went
+ */
+async function dropMovedTimings(t, sourceId, fromSong, toSong) {
+  let removed = 0;
+  for (const row of await t.all('SELECT id, language, timings, org_id FROM lyric_timings WHERE source_id = ?', [sourceId])) {
+    // The words that church (or everyone, for global timings) sees.
+    const wordsOf = async (songId) => {
+      const own = row.org_id === null ? { sql: '', params: [] } : { sql: ' OR org_id = ?', params: [row.org_id] };
+      const lines = new Map();
+      for (const s of await t.all(`SELECT label, lines, org_id FROM song_sections WHERE song_id = ? AND language = ? AND (org_id IS NULL${own.sql})`, [songId, row.language, ...own.params])) {
+        if (!lines.has(s.label) || s.org_id) lines.set(s.label, splitLines(s.lines));
+      }
+      return (x) => lines.get(x?.label)?.[Number(x?.line)];
+    };
+    const [was, is] = [await wordsOf(fromSong), await wordsOf(toSong)];
+    const list = parseJson(row.timings, null);
+    if (Array.isArray(list) && list.length && list.every((x) => was(x) !== undefined && was(x) === is(x))) {
+      await t.run('UPDATE lyric_timings SET arrangement_id = NULL WHERE id = ?', [row.id]); // that was the other song's order
+    } else {
+      await t.run('DELETE FROM lyric_timings WHERE id = ?', [row.id]);
+      removed++;
+    }
+  }
+  return removed;
+}
+
 class Raced extends Error {}
 
 /**
@@ -138,8 +168,13 @@ export async function importVideo(store, video, { language = 'en', userId = null
       const restored = Number(existing.available) !== 1;
       if (!moved && !restored) return out;
       await t.run('UPDATE song_sources SET song_id = ?, available = 1, last_checked_at = ? WHERE id = ?', [moved ? target.id : existing.song_id, now, existing.id]);
+      let timings = 0;
+      if (moved) {
+        await t.run('UPDATE setlist_items SET source_id = NULL WHERE source_id = ?', [existing.id]); // the other song's items can't play it any more
+        timings = await dropMovedTimings(t, existing.id, existing.song_id, target.id);
+      }
       await audit(t, { userId, action: moved ? 'youtube.move' : 'youtube.restore', targetType: 'source', targetId: existing.id,
-        details: { video_id: video.videoId, song_id: moved ? target.id : existing.song_id, ...(moved ? { from_song_id: existing.song_id } : {}) }, now });
+        details: { video_id: video.videoId, song_id: moved ? target.id : existing.song_id, ...(moved ? { from_song_id: existing.song_id, ...(timings ? { timings_removed: timings } : {}) } : {}) }, now });
       return { ...out, status: moved ? 'moved' : 'restored', songId: moved ? target.id : existing.song_id };
     }
 

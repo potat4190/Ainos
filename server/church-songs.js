@@ -10,14 +10,14 @@ import { HttpError, sendJson, readJson } from './http.js';
 import { rateLimit } from './auth.js';
 import { audit } from './audit.js';
 import { str, oneOf } from './validate.js';
-import { randomId } from './util.js';
-import { sectionText } from './search.js';
+import { randomId, sectionText } from './util.js';
 import { inList } from './store.js';
 import { toSlides } from './slides.js';
 import { SECTION_LABEL } from './songs.js';
-import { requireRole, lockOrg } from './orgs.js';
+import { requireRole, orgTx } from './orgs.js';
+import { limitKey } from './demo.js';
 import { SONG_LANGUAGES } from './languages.js';
-import { orgHymnal, hymnNumbers, slideHymns } from './hymnals.js';
+import { orgHymnal, hymnNumbers, slideHymns, songOpen, visibleTo } from './hymnals.js';
 import { SECTION_ORDER } from '../public/js/lyrics-parse.js';
 import { inScript, SCRIPTS } from '../public/js/translit.js';
 import { LIMITS, bad, notFound, idParam, optionalId, splitLines, parseJson, checkedLyrics } from './church-common.js';
@@ -29,20 +29,29 @@ const byName = (a, b) => a.name.localeCompare(b.name);
 
 /** A song this church may see (global, or its own), or 404. */
 async function songRow(q, orgId, id) {
-  const row = await q.get('SELECT id, title, artist, language, ccli_number, org_id FROM songs WHERE id = ? AND (org_id IS NULL OR org_id = ?)', [idParam(id, 'Song not found'), orgId]);
+  const open = songOpen('s', [orgId]);
+  const row = await q.get(`SELECT s.id, s.title, s.artist, s.language, s.ccli_number, s.org_id FROM songs s
+    WHERE s.id = ? AND (s.org_id IS NULL OR s.org_id = ?) AND ${open.sql}`, [idParam(id, 'Song not found'), orgId, ...open.params]);
   if (!row) throw notFound('Song not found');
   return row;
 }
 
-/** The hymnal a song belongs to, when there is one: { name, number, locked }. Locked = a church may not change its words. */
-async function hymnalOf(q, song) {
-  const row = await q.get('SELECT h.name, h.license, e.number FROM hymnal_entries e JOIN hymnals h ON h.id = e.hymnal_id WHERE e.song_id = ? ORDER BY e.number, h.id LIMIT 1', [song.id]);
+/**
+ * The hymnals a song is in: { place: { name, number } of the first this church
+ * may use, or null; locked }. Locked = a church may not change its words.
+ */
+async function hymnalOf(q, orgId, song) {
+  const v = visibleTo([orgId]);
+  const rows = await q.all(`SELECT h.name, h.license, e.number, CASE WHEN ${v.sql} THEN 1 ELSE 0 END AS may_use
+    FROM hymnal_entries e JOIN hymnals h ON h.id = e.hymnal_id WHERE e.song_id = ? ORDER BY e.number, h.id`, [...v.params, song.id]);
+  const shown = rows.find((x) => Number(x.may_use) === 1);
   // The church's own hymnal is loaded from its file (hymnal-import.js), which an
   // edit here would fight with; a "no derivatives" license forbids changed words.
-  return row ? { name: row.name, number: Number(row.number), locked: song.org_id !== null || /\bND\b/i.test(row.license ?? '') } : null;
+  const locked = rows.length > 0 && (song.org_id !== null || rows.some((x) => /\bND\b/i.test(x.license ?? '')));
+  return { place: shown ? { name: shown.name, number: Number(shown.number) } : null, locked };
 }
-async function assertNotHymnal(q, song) {
-  if ((await hymnalOf(q, song))?.locked) throw new HttpError(409, 'This song’s words come from a hymnal and can’t be changed here', 'hymnal_song');
+async function assertNotHymnal(q, orgId, song) {
+  if ((await hymnalOf(q, orgId, song)).locked) throw new HttpError(409, 'This song’s words come from a hymnal and can’t be changed here', 'hymnal_song');
 }
 
 /** A church's arrangements of one song, with the global ones: { id, name, section_order, own }. */
@@ -75,7 +84,8 @@ export async function songOptions(store, catalog, orgId, songIds) {
  * from global + this org's lyrics only. `hymns`: slideHymns() (hymnals.js).
  */
 export async function songSlides(store, orgId, item, hymns = new Map()) {
-  const song = await store.get('SELECT id, title, language, org_id FROM songs WHERE id = ? AND (org_id IS NULL OR org_id = ?)', [item.song_id, orgId]);
+  const open = songOpen('s', [orgId]);
+  const song = await store.get(`SELECT s.id, s.title, s.language, s.org_id FROM songs s WHERE s.id = ? AND (s.org_id IS NULL OR s.org_id = ?) AND ${open.sql}`, [item.song_id, orgId, ...open.params]);
   if (!song) return { title: '', slides: [], source: null, hasTimings: false };
   // Sections: this church's row wins over the global one for the same label.
   const rows = await store.all('SELECT language, label, lines, org_id FROM song_sections WHERE song_id = ? AND (org_id IS NULL OR org_id = ?)', [song.id, orgId]);
@@ -119,10 +129,14 @@ export async function songSlides(store, orgId, item, hymns = new Map()) {
     const shown = inScript(s.lines, script);
     return shown.roman ? { ...s, lines: shown.lines, roman: shown.roman } : { ...s, lines: shown.lines };
   });
+  // Times from another order of the sections would jump back and forth: the operator steps by hand then.
+  const times = slides.map((s) => s.startMs).filter((ms) => ms !== undefined);
+  const timed = times.length > 0 && times.every((ms, i) => i === 0 || ms > times[i - 1]);
+  if (!timed) for (const s of slides) delete s.startMs;
   const title = script === 'roman' ? inScript([song.title], 'roman').lines[0] : song.title;
   const titleRoman = script === 'both' ? inScript([song.title], 'both').roman?.[0] ?? null : null;
   // A hymnal's credit (e.g. its license's required attribution) goes on the title slide.
-  return { title, ...(titleRoman ? { titleRoman } : {}), hymnNumber, ...(hymn?.credit ? { credit: hymn.credit } : {}), script, slides, source, hasTimings: !!timings };
+  return { title, ...(titleRoman ? { titleRoman } : {}), hymnNumber, ...(hymn?.credit ? { credit: hymn.credit } : {}), script, slides, source, hasTimings: timed };
 }
 
 /** Drop the church's timings of a song that point at a line its words no longer have. → how many went */
@@ -155,19 +169,20 @@ function ccliParam(v) {
 
 /** @param {object} ctx { r, store, auth, catalog, … } (see server/app.js) */
 export function register({ r, store, auth, catalog }) {
-  const editLimit = (user) => rateLimit(store, `user:${user.id}:org-song-edit`, { limit: 200, windowSec: 3600, message: 'Too many changes, try again later' });
+  const editLimit = (user) => rateLimit(store, `${limitKey(user)}:org-song-edit`, { limit: 200, windowSec: 3600, message: 'Too many changes, try again later' });
 
   // ---------------- the list ----------------
   // The songs a setlist can use: global songs with global lyrics (the hymns),
   // global songs this church has pasted lyrics for, and the church's own songs.
   r.get('/api/orgs/:orgId/songs', auth(async ({ res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'org.view');
+    const open = songOpen('s', [m.org_id]);
     const rows = await store.all(`SELECT s.id, s.title, s.artist, s.language, s.org_id, s.ccli_number,
         EXISTS (SELECT 1 FROM song_sections x WHERE x.song_id = s.id AND x.org_id = ?) AS own_lyrics,
         EXISTS (SELECT 1 FROM song_arrangements a WHERE a.song_id = s.id AND a.org_id = ?) AS own_order
       FROM songs s
-      WHERE s.org_id = ? OR (s.org_id IS NULL AND EXISTS (SELECT 1 FROM song_sections x WHERE x.song_id = s.id AND (x.org_id IS NULL OR x.org_id = ?)))
-      LIMIT 3000`, [m.org_id, m.org_id, m.org_id, m.org_id]);
+      WHERE (s.org_id = ? OR (s.org_id IS NULL AND EXISTS (SELECT 1 FROM song_sections x WHERE x.song_id = s.id AND (x.org_id IS NULL OR x.org_id = ?)))) AND ${open.sql}
+      ORDER BY CASE WHEN s.org_id IS NULL THEN 1 ELSE 0 END, s.id LIMIT 4000`, [m.org_id, m.org_id, m.org_id, m.org_id, ...open.params]);
     // Each song's number in the church's hymnal, so the song search finds "123" (spec 5.8).
     const numbers = await hymnNumbers(store, (await orgHymnal(store, m.org))?.id);
     const yes = (v) => v === true || Number(v) === 1;
@@ -184,11 +199,11 @@ export function register({ r, store, auth, catalog }) {
     const arrangements = await arrangementsOf(store, orgId, [song.id]);
     const sources = (await catalog.sourcesBySong([song.id])).get(song.id) || [];
     const { n } = await store.get(`SELECT COUNT(*) AS n FROM setlist_items i JOIN setlists s ON s.id = i.setlist_id WHERE i.song_id = ? AND s.org_id = ?`, [song.id, orgId]);
-    const hymnal = await hymnalOf(store, song);
+    const hymnal = await hymnalOf(store, orgId, song);
     return {
       id: song.id, title: song.title, artist: song.artist, language: song.language, ccli_number: song.ccli_number ?? null, org_song: song.org_id !== null,
-      hymnal: hymnal && { name: hymnal.name, number: hymnal.number },
-      can_edit_song: song.org_id !== null && !hymnal?.locked, can_edit_lyrics: !hymnal?.locked,
+      hymnal: hymnal.place,
+      can_edit_song: song.org_id !== null && !hymnal.locked, can_edit_lyrics: !hymnal.locked,
       sections: sections.map((x) => ({ language: x.language, label: x.label, lines: splitLines(x.lines), own: x.org_id !== null }))
         .sort((a, b) => Number(b.own) - Number(a.own) || a.language.localeCompare(b.language) || bySection(a, b)),
       arrangements: arrangements.map(arrangementDto),
@@ -221,11 +236,11 @@ export function register({ r, store, auth, catalog }) {
     const artist = body.artist == null ? '' : str(body.artist, { name: 'artist', max: 120 });
     const language = languageParam(body.language, m.org.default_language);
     const ccli = ccliParam(body.ccli_number);
+    await rateLimit(store, `${limitKey(user)}:org-song`, { limit: 60, windowSec: 3600, message: 'Too many songs added, try again later' });
     const { sections, arrangement } = checkedLyrics(body.text);
-    await rateLimit(store, `user:${user.id}:org-song`, { limit: 60, windowSec: 3600, message: 'Too many songs added, try again later' });
     const songId = randomId();
     const arrangementId = randomId();
-    await store.tx(async (t) => {
+    await orgTx(store, user, m.org_id, 'song.edit', async (t) => {
       const { n } = await t.get('SELECT COUNT(*) AS n FROM songs WHERE org_id = ?', [m.org_id]);
       if (Number(n) >= LIMITS.songsPerOrg) throw new HttpError(409, `A church can keep at most ${LIMITS.songsPerOrg} songs`, 'limit_reached');
       const now = Date.now();
@@ -244,7 +259,7 @@ export function register({ r, store, auth, catalog }) {
   async function ownSong(q, orgId, id) {
     const song = await songRow(q, orgId, id);
     if (song.org_id === null) throw new HttpError(403, 'Only a church’s own songs can be changed', 'not_own_song');
-    await assertNotHymnal(q, song);
+    await assertNotHymnal(q, orgId, song);
     return song;
   }
 
@@ -259,7 +274,7 @@ export function register({ r, store, auth, catalog }) {
     const cols = Object.keys(set);
     if (!cols.length) throw bad('Nothing to change: send title, artist, ccli_number or language');
     await editLimit(user);
-    await store.tx(async (t) => {
+    await orgTx(store, user, m.org_id, 'song.edit', async (t) => {
       const song = await ownSong(t, m.org_id, params.songId);
       await t.run(`UPDATE songs SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ? AND org_id = ?`,
         [...cols.map((c) => set[c]), Date.now(), song.id, m.org_id]);
@@ -284,7 +299,7 @@ export function register({ r, store, auth, catalog }) {
     const m = await requireRole(store, user, params.orgId, 'song.edit');
     await editLimit(user);
     let removed = 0;
-    await store.tx(async (t) => {
+    await orgTx(store, user, m.org_id, 'song.edit', async (t) => {
       const song = await ownSong(t, m.org_id, params.songId);
       removed = (await t.run('DELETE FROM setlist_items WHERE song_id = ? AND setlist_id IN (SELECT id FROM setlists WHERE org_id = ?)', [song.id, m.org_id])).changes;
       await t.run('DELETE FROM lyric_timings WHERE source_id IN (SELECT id FROM song_sources WHERE song_id = ?)', [song.id]);
@@ -307,27 +322,32 @@ export function register({ r, store, auth, catalog }) {
   // time still exists.
   r.put('/api/orgs/:orgId/songs/:songId/lyrics', auth(async ({ req, res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'song.edit');
-    const song = await songRow(store, m.org_id, params.songId);
+    const { language: songLanguage } = await songRow(store, m.org_id, params.songId);
     const body = await readJson(req);
-    const language = languageParam(body.language, song.language);
+    const language = languageParam(body.language, songLanguage);
+    await rateLimit(store, `${limitKey(user)}:org-lyrics`, { limit: 60, windowSec: 3600, message: 'Too many lyrics saved, try again later' });
     const { sections, arrangement } = checkedLyrics(body.text);
-    await assertNotHymnal(store, song);
-    await rateLimit(store, `user:${user.id}:org-lyrics`, { limit: 60, windowSec: 3600, message: 'Too many lyrics saved, try again later' });
     let timingsRemoved = 0;
-    await store.tx(async (t) => {
+    await orgTx(store, user, m.org_id, 'song.edit', async (t) => {
+      const song = await songRow(t, m.org_id, params.songId);
+      await assertNotHymnal(t, m.org_id, song);
       const before = await t.all('SELECT label FROM song_sections WHERE song_id = ? AND language = ? AND org_id = ?', [song.id, language, m.org_id]);
       await t.run('DELETE FROM song_sections WHERE song_id = ? AND language = ? AND org_id = ?', [song.id, language, m.org_id]);
       await insertSections(t, song.id, m.org_id, language, sections);
-      // The church's sung order: its "Default" arrangement, which keeps its id, so a setlist item that picked it still has it.
-      const order = JSON.stringify(arrangement);
-      const { changes } = await t.run('UPDATE song_arrangements SET section_order = ? WHERE song_id = ? AND org_id = ? AND name = ?', [order, song.id, m.org_id, DEFAULT]);
-      if (!changes) await t.run('INSERT INTO song_arrangements (id, song_id, org_id, name, section_order) VALUES (?, ?, ?, ?, ?)', [randomId(), song.id, m.org_id, DEFAULT, order]);
+      // The church's sung order: its "Default" arrangement, which keeps its id, so a setlist item that picked it
+      // still has it. Words in another language than the one on the slides leave it alone.
+      const shown = language === song.language || !(await t.get('SELECT 1 AS x FROM song_sections WHERE song_id = ? AND language = ? AND (org_id IS NULL OR org_id = ?) LIMIT 1', [song.id, song.language, m.org_id]));
+      if (shown) {
+        const order = JSON.stringify(arrangement);
+        const { changes } = await t.run('UPDATE song_arrangements SET section_order = ? WHERE song_id = ? AND org_id = ? AND name = ?', [order, song.id, m.org_id, DEFAULT]);
+        if (!changes) await t.run('INSERT INTO song_arrangements (id, song_id, org_id, name, section_order) VALUES (?, ?, ?, ?, ?)', [randomId(), song.id, m.org_id, DEFAULT, order]);
+      }
       // Timings that point at a line the new lyrics no longer have would show the wrong words: drop them.
       timingsRemoved = await dropStaleTimings(t, m.org_id, song.id, language, new Map(sections.map((s) => [s.label, s.lines.length])));
       await audit(t, { orgId: m.org_id, userId: user.id, action: 'song.lyrics.replace', targetType: 'song', targetId: song.id,
         details: { title: song.title, language, before: before.map((x) => x.label), sections: sections.map((s) => s.label), arrangement, timings_removed: timingsRemoved } });
     });
-    sendJson(res, 200, { song_id: song.id, language, sections, arrangement, timings_removed: timingsRemoved });
+    sendJson(res, 200, { song_id: params.songId, language, sections, arrangement, timings_removed: timingsRemoved });
   }));
 
   // Back to the shared words of a catalog song: the church's own lyrics for
@@ -339,12 +359,12 @@ export function register({ r, store, auth, catalog }) {
     const language = languageParam(query.get('language'), song.language);
     await editLimit(user);
     let timingsRemoved = 0;
-    await store.tx(async (t) => {
+    await orgTx(store, user, m.org_id, 'song.edit', async (t) => {
       const before = await t.all('SELECT label FROM song_sections WHERE song_id = ? AND language = ? AND org_id = ?', [song.id, language, m.org_id]);
       if (!before.length) throw notFound('Your church has no lyrics of its own for this song');
       await t.run('DELETE FROM song_sections WHERE song_id = ? AND language = ? AND org_id = ?', [song.id, language, m.org_id]);
       const { n } = await t.get('SELECT COUNT(*) AS n FROM song_sections WHERE song_id = ? AND org_id = ?', [song.id, m.org_id]);
-      if (!Number(n)) await dropArrangements(t, m.org_id, await t.all('SELECT id FROM song_arrangements WHERE song_id = ? AND org_id = ? AND name = ?', [song.id, m.org_id, DEFAULT]));
+      if (!Number(n) || language === song.language) await dropArrangements(t, m.org_id, await t.all('SELECT id FROM song_arrangements WHERE song_id = ? AND org_id = ? AND name = ?', [song.id, m.org_id, DEFAULT]));
       const shared = await t.all('SELECT label, lines FROM song_sections WHERE song_id = ? AND language = ? AND org_id IS NULL', [song.id, language]);
       timingsRemoved = await dropStaleTimings(t, m.org_id, song.id, language, new Map(shared.map((x) => [x.label, splitLines(x.lines).length])));
       await audit(t, { orgId: m.org_id, userId: user.id, action: 'song.lyrics.delete', targetType: 'song', targetId: song.id,
@@ -398,8 +418,7 @@ export function register({ r, store, auth, catalog }) {
     const name = nameParam(body.name);
     await editLimit(user);
     const id = randomId();
-    await store.tx(async (t) => {
-      await lockOrg(t, m.org_id);
+    await orgTx(store, user, m.org_id, 'song.edit', async (t) => {
       const order = await orderParam(t, m.org_id, song.id, body.section_order);
       const count = await assertNameFree(t, m.org_id, song.id, name);
       if (count >= LIMITS.arrangementsPerSong) throw new HttpError(409, `A song can have at most ${LIMITS.arrangementsPerSong} arrangements`, 'limit_reached');
@@ -416,8 +435,7 @@ export function register({ r, store, auth, catalog }) {
     if (!('name' in body) && !('section_order' in body)) throw bad('Nothing to change: send name or section_order');
     const name = 'name' in body ? str(body.name, { name: 'name', min: 1, max: 40 }) : null;
     await editLimit(user);
-    await store.tx(async (t) => {
-      await lockOrg(t, m.org_id);
+    await orgTx(store, user, m.org_id, 'song.edit', async (t) => {
       const row = await arrangementRow(t, m.org_id, song.id, params.id);
       const set = {};
       if (name !== null && name !== row.name) {
@@ -439,8 +457,7 @@ export function register({ r, store, auth, catalog }) {
     const m = await requireRole(store, user, params.orgId, 'song.edit');
     const song = await songRow(store, m.org_id, params.songId);
     await editLimit(user);
-    await store.tx(async (t) => {
-      await lockOrg(t, m.org_id);
+    await orgTx(store, user, m.org_id, 'song.edit', async (t) => {
       const row = await arrangementRow(t, m.org_id, song.id, params.id);
       if (row.name === DEFAULT) throw new HttpError(409, 'The default order can’t be deleted', 'default_arrangement');
       await dropArrangements(t, m.org_id, [row]);

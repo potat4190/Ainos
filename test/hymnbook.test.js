@@ -154,8 +154,32 @@ test('the hymnbook: import, open by number, page through, re-import, permission 
   const sections = await store.all('SELECT label FROM song_sections WHERE song_id = ? ORDER BY label', [hymnSongId('sample-hymnal', 1)]);
   assert.deepEqual(sections.map((s) => s.label), ['C', 'V1', 'V2']); // replaced, not doubled
 
-  // Permission withdrawn: the hymnbook disappears.
+  // Permission withdrawn: the hymnbook disappears, and its words with it wherever a song is read.
+  const first = hymnSongId('sample-hymnal', 1);
+  const church = (await U.post('/api/orgs', { name: 'Withdrawn Church' })).json.id;
+  const sl = (await U.post(`/api/orgs/${church}/setlists`, { name: 'Sunday', service_date: '2026-12-06' })).json.id;
+  const hymnItem = { kind: 'song', song_id: first };
+  assert.equal((await U.putJson(`/api/orgs/${church}/setlists/${sl}/items`, { items: [hymnItem] })).status, 200);
+  const reads = async () => ({
+    song: (await U.get(`/api/songs/${first}`)).status,
+    scripture: (await U.get(`/api/songs/${first}/scripture`)).status,
+    inChurch: (await U.get(`/api/orgs/${church}/songs/${first}`)).status,
+    present: (await U.get(`/api/orgs/${church}/songs/${first}/slides`)).status,
+    listed: (await U.get(`/api/orgs/${church}/songs`)).json.some((s) => s.id === first),
+    slides: (await U.get(`/api/orgs/${church}/setlists/${sl}/slides`)).json.items[0].slides.length > 0,
+    missing: (await U.get(`/api/orgs/${church}/setlists/${sl}`)).json.items[0].missing,
+    found: (await U.get('/api/search?q=' + encodeURIComponent('नमुना भजन एक'))).json.songbook.items.some((s) => s.id === first),
+    foundByWords: (await U.get('/api/search?q=' + encodeURIComponent('पहिलो पदको'))).json.songbook.items.some((s) => s.id === first),
+  });
+  assert.deepEqual(await reads(), { song: 200, scripture: 200, inChurch: 200, present: 200, listed: true, slides: true, missing: false, found: true, foundByWords: true });
   await store.run("UPDATE hymnals SET permission_note = NULL WHERE id = 'sample-hymnal'");
+  assert.deepEqual(await reads(), { song: 404, scripture: 404, inChurch: 404, present: 404, listed: false, slides: false, missing: true, found: false, foundByWords: false });
+  // The setlist stays editable, and one of Ainos's own hymns doesn't depend on a hymnal that lists it.
+  assert.equal((await U.putJson(`/api/orgs/${church}/setlists/${sl}/items`, { items: [hymnItem, { kind: 'text', text: 'Welcome' }] })).status, 200);
+  const amazing = (await store.get("SELECT id FROM songs WHERE title = 'Amazing Grace'")).id;
+  await store.run("INSERT INTO hymnal_entries (hymnal_id, number, song_id) VALUES ('sample-hymnal', 900, ?)", [amazing]);
+  assert.equal((await U.get(`/api/songs/${amazing}`)).status, 200);
+  await store.run("DELETE FROM hymnal_entries WHERE hymnal_id = 'sample-hymnal' AND number = 900");
   assert.deepEqual((await U.get('/api/hymnals')).json, []);
   assert.equal((await U.get('/api/hymnals/sample-hymnal')).status, 404);
   assert.equal((await U.get('/api/hymnals/sample-hymnal/hymns/1')).status, 404);

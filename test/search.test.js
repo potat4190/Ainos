@@ -6,15 +6,15 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { searchScore, Catalog } from '../server/catalog.js';
 import { sqliteStore } from '../server/store.js';
-import { fold, searchText } from '../server/util.js';
-import { queryThemes, lyricMatch, sectionText } from '../server/search.js';
+import { fold, searchText, sectionText } from '../server/util.js';
+import { queryThemes, lyricMatch } from '../server/search.js';
 import { THEMES, THEME_WORDS } from '../server/songs.js';
 import { USFM_BOOKS } from '../server/validate.js';
 import { parseReference, parseSongReferences, bookCode, referenceName, overlaps, BOOK_NAMES } from '../public/js/bible-ref.js';
 import { STRINGS } from '../public/js/i18n.js';
 import { HYMN_IDS } from '../scripts/generate.js';
 import { HYMNS } from '../scripts/hymns.js';
-import { startTestServer, signup } from './helpers.js';
+import { startTestServer, signup, client } from './helpers.js';
 
 test('folding drops Latin accents and case but keeps marks that change a word', () => {
   assert.equal(fold('Café Ünïcode'), 'cafe unicode');
@@ -22,6 +22,7 @@ test('folding drops Latin accents and case but keeps marks that change a word', 
   assert.notEqual(fold('राम'), fold('रम'), 'Devanagari vowel signs are kept');
   assert.notEqual(fold('が'), fold('か'), 'Japanese dakuten are kept');
   assert.equal(fold('ｶﾞ'), 'ガ', 'half-width katakana becomes the full-width letter');
+  assert.equal(fold('पर्\u200dयो\u200c'), fold('पर्यो'), 'the invisible joiners some keyboards type are dropped');
 });
 
 test('search terms match whole words, vowel signs included', () => {
@@ -62,11 +63,11 @@ test('Bible references are read as people write them, in English and Nepali', ()
   const cases = {
     'Psalm 23': 'PSA.23', 'psalms 23': 'PSA.23', 'ps. 23:1-3': 'PSA.23.1-3', 'PSA.23.1-4': 'PSA.23.1-4', '1 Cor 13:4-7': '1CO.13.4-7', '1cor 13': '1CO.13',
     '1st Corinthians 13': '1CO.13', 'I John 4': '1JN.4', 'II Kings 2': '2KI.2', 'first john 4:8': '1JN.4.8', 'Phil 4:6–7': 'PHP.4.6-7', 'philem 6': 'PHM.1.6',
-    'John 3:16': 'JHN.3.16', 'romans 12 1': 'ROM.12.1', 'jude 3': 'JUD.1.3', 'song of solomon 2': 'SNG.2', 'Rev 22': 'REV.22',
+    'John 3:16': 'JHN.3.16', 'romans 12 1': 'ROM.12.1', 'jude 3': 'JUD.1.3', 'Jude 3-5': 'JUD.1.3-5', 'Philemon 4–7': 'PHM.1.4-7', '3 John 2-4': '3JN.1.2-4', 'Is 40': 'ISA.40', 'is 40:31': 'ISA.40.31', 'song of solomon 2': 'SNG.2', 'Rev 22': 'REV.22',
     'भजनसंग्रह २३:१': 'PSA.23.1', '१ यूहन्ना ४:८': '1JN.4.8', 'रोमी १२:१': 'ROM.12.1',
   };
   for (const [q, usfm] of Object.entries(cases)) assert.equal(parseReference(q), usfm, q);
-  for (const q of ['', '23', 'mark', 'hymn 23', 'भजन २३', 'jo 3', 'amazing grace 2', 'carry my cross', 'psalm 0', 'psalm 23:4-2', 'x'.repeat(500), null, undefined]) {
+  for (const q of ['', '23', 'mark', 'hymn 23', 'भजन २३', 'jo 3', 'psalm 23-24', 'jude 5-3', 'amazing grace 2', 'carry my cross', 'psalm 0', 'psalm 23:4-2', 'x'.repeat(500), null, undefined]) {
     assert.equal(parseReference(q), null, String(q));
   }
   for (const book of USFM_BOOKS) {
@@ -91,7 +92,11 @@ test('themes are found by name, by other words for them, and as they are typed',
   assert.deepEqual(queryThemes('holy spirit'), ['pentecost']);
   assert.deepEqual(queryThemes('धन्यवाद'), ['thanksgiving']);
   assert.ok(queryThemes('thanksg').includes('thanksgiving'));
-  for (const q of ['', 'ad', 'adv', 'carry my cross', 'song']) assert.deepEqual(queryThemes(q), [], q);
+  assert.deepEqual(queryThemes('Lord’s Supper'), queryThemes("lord's supper"));
+  assert.ok(queryThemes('lord’s supper').includes('communion'), 'with or without its apostrophe');
+  assert.deepEqual(queryThemes('christmas hymns'), ['christmas']);
+  assert.ok(queryThemes('holy sp').includes('pentecost') && !queryThemes('holy').includes('pentecost'), 'a whole word is not the start of a longer name');
+  for (const q of ['', 'ad', 'adv', 'carry my cross', 'song', 'hymns', 'themes']) assert.deepEqual(queryThemes(q), [], q);
   for (const theme of THEMES) assert.ok(STRINGS.en[`theme_${theme}`], `a name for ${theme}`);
   for (const theme of Object.keys(THEME_WORDS)) assert.ok(THEMES.includes(theme), theme);
 });
@@ -194,7 +199,8 @@ test('hymns are found by number, title and words once their hymnal is open, in b
     assert.deepEqual(hit.hymnal, { id: 'search-hymnal', name: 'Search Bhajan', number: 977 });
     assert.equal(hit.org, null);
   }
-  assert.equal((await find(outsider, 'yeshu mero gothalo')).songbook.items[0].match.text, lines[0], 'the line as it is written');
+  assert.equal((await find(outsider, 'malai aguvai')).songbook.items[0].match.text, lines[1], 'the line as it is written');
+  assert.equal((await find(outsider, 'yeshu mero gothalo')).songbook.items[0].match, null, 'its title, in Roman letters');
 });
 
 test('wildcards and odd queries find nothing extra and never fail', async () => {
@@ -203,4 +209,72 @@ test('wildcards and odd queries find nothing extra and never fail', async () => 
     assert.ok(Array.isArray(r.songbook.items) && Array.isArray(r.songs.items), q);
     if (/^[%_'\s!]+$/.test(q)) assert.deepEqual([r.songs.items, r.songbook.items], [[], []], q);
   }
+});
+
+test('a hymn or church song is found by its title however it is typed', async () => {
+  const make = async (title, language) => (await admin.post(`/api/orgs/${orgId}/songs`, { title, language, text: 'Verse 1\nUnrelated xylophone words' })).json.id;
+  const noel = await make('Noël Quäntum', 'en');
+  const raja = await make('राजाहरूका राजा', 'ne');
+  for (const [q, id] of [['noel quantum', noel], ['NOËL', noel], ['quant', noel], ['राजाहरूका', raja], ['rajaharuka raja', raja], ['rajaharu', raja]]) {
+    const hit = (await find(admin, q)).songbook.items.find((s) => s.id === id);
+    assert.ok(hit, q);
+    assert.equal(hit.match, null, `${q}: by its title`);
+    assert.ok(!JSON.stringify(await find(outsider, q)).includes(id), q);
+  }
+});
+
+test('a theme finds a song whose title and words don’t say it', async () => {
+  const id = HYMN_IDS.song('amazing-grace');
+  const store = srv.app.store;
+  const used = new Set((await store.all('SELECT DISTINCT theme FROM song_themes')).map((x) => x.theme));
+  const theme = THEMES.find((x) => !used.has(x));
+  assert.ok(!(await find(admin, theme)).songs.items.some((s) => s.id === id), theme);
+  await store.run('INSERT INTO song_themes (song_id, theme) VALUES (?, ?)', [id, theme]);
+  assert.deepEqual((await find(admin, theme)).songs.items.find((s) => s.id === id)?.match, { kind: 'theme', text: theme });
+  await store.run('DELETE FROM song_themes WHERE song_id = ? AND theme = ?', [id, theme]);
+});
+
+test('the song that sings the very line comes back however many songs hold its words', async () => {
+  const store = srv.app.store;
+  const now = Date.now();
+  const song = (i) => `many-${String(i).padStart(4, '0')}`;
+  const add = async (i, lines) => {
+    await store.run("INSERT INTO songs (id, title, artist, language, ccli_number, public_domain, org_id, created_by, created_at, updated_at) VALUES (?, ?, '', 'en', NULL, 1, NULL, NULL, ?, ?)", [song(i), `Filler ${i}`, now, now]);
+    await store.run("INSERT INTO song_sections (id, song_id, language, label, lines, folded, org_id) VALUES (?, ?, 'en', 'V1', ?, ?, NULL)", [`many-sec-${i}`, song(i), lines.join('\n'), sectionText(lines)]);
+  };
+  for (let i = 0; i < 450; i++) await add(i, ['Wumpus before the blorb', 'and the quafle after']);
+  await add(9999, ['Quafle wumpus blorb, we sing']);
+  const r = await find(admin, 'quafle wumpus blorb');
+  assert.equal([...r.songs.items, ...r.songbook.items][0].id, song(9999));
+  assert.ok((await find(admin, 'umpus')).songbook.items.every((s) => !s.id.startsWith('many-')), 'words are matched from their start');
+  await store.run("DELETE FROM songs WHERE id LIKE 'many-%'");
+});
+
+test('words stored by an older version are made searchable again', async () => {
+  const store = srv.app.store;
+  const id = HYMN_IDS.song('amazing-grace');
+  const before = await store.all('SELECT id, lines, folded FROM song_sections WHERE song_id = ? AND org_id IS NULL ORDER BY id', [id]);
+  for (const x of before) {
+    assert.equal(x.folded, sectionText(x.lines.split('\n')), 'the generator writes what search reads');
+    await store.run('UPDATE song_sections SET folded = ? WHERE id = ?', [searchText(x.lines.replaceAll('\n', ' '), ''), x.id]);
+  }
+  const { createSearch } = await import('../server/search.js');
+  const search = createSearch({ store, catalog: new Catalog(store) });
+  assert.ok((await search.foldSections()) >= before.length);
+  assert.equal(await search.foldSections(), 0, 'once');
+  assert.deepEqual(await store.all('SELECT id, lines, folded FROM song_sections WHERE song_id = ? AND org_id IS NULL ORDER BY id', [id]), before);
+});
+
+test('searches are limited per person, and per visit for the shared demo', async () => {
+  const c = await signup(srv.base, 'search-busy');
+  let last;
+  for (let i = 0; i < 121; i++) last = await c.get('/api/search?q=');
+  assert.equal(last.status, 429);
+  assert.ok(Number(last.headers.get('retry-after')) > 0);
+  assert.equal((await outsider.get('/api/search?q=')).status, 200, 'nobody else');
+  const [one, two] = [client(srv.base), client(srv.base)];
+  for (const d of [one, two]) assert.equal((await d.post('/api/auth/demo', {})).status, 200);
+  for (let i = 0; i < 121; i++) last = await one.get('/api/search?q=');
+  assert.equal(last.status, 429);
+  assert.equal((await two.get('/api/search?q=')).status, 200, 'another visitor of the same demo account');
 });

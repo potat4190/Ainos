@@ -48,7 +48,7 @@ function splitEndings(word) {
 
 /** One line (or any text) of Nepali in Roman letters, first letter capitalised. */
 export function romanize(text) {
-  const src = String(text ?? '').normalize('NFD').replace(/[‌‍]/g, '').replace(/[ऀ-ॿ]+/g, splitEndings);
+  const src = String(text ?? '').normalize('NFD').replace(/[\u200c\u200d]/g, '').replace(/[ऀ-ॿ]+/g, splitEndings);
   let out = '';
   // The consonant just written still carries its inherent "a" (no matra or virama yet).
   let pending = false;

@@ -74,3 +74,27 @@ test('the push channel requires a session and a valid device id', async () => {
   const r2 = await fetch(`${srv.base}/api/connect/dealer?device_id=bad id!`, { headers: { Cookie: c.cookie } });
   assert.equal(r2.status, 400);
 });
+
+test('a stream whose session ended elsewhere is closed; the others stay', async () => {
+  const { liveSessions } = await import('../server/auth.js');
+  const other = await login(srv.base);
+  const a = sse(srv.base, '/api/connect/dealer?device_id=device-eeee&name=Gone&type=computer', other.cookie);
+  const b = open('device-ffff', 'Stays');
+  try {
+    await a.next('hello');
+    await b.next('hello');
+    const sweep = () => srv.app.hub.dropEnded((tokens) => liveSessions(srv.app.store, tokens));
+    assert.equal(await sweep(), 0);
+    // As if another server had signed it out: the session is gone, the stream is here.
+    const { createHash } = await import('node:crypto');
+    const token = other.cookie.split('=')[1];
+    await srv.app.store.run('DELETE FROM sessions WHERE token_hash = ?', [createHash('sha256').update(token).digest('hex')]);
+    assert.equal(await sweep(), 1);
+    const list = await b.next('devices', (d) => d.length === 1 && d[0].name === 'Stays');
+    assert.equal(list.data[0].id, 'device-ffff');
+    assert.equal(await sweep(), 0);
+  } finally {
+    a.close();
+    b.close();
+  }
+});

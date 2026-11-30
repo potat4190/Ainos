@@ -2,11 +2,12 @@
 // hymns their Listen button in one go. Used by scripts/link-hymns.js.
 //
 // A list is plain text, one hymn a line: the number, then the link (or the
-// 11-character video id), with a comma, tab, semicolon or spaces between:
+// 11-character video id), with a comma, tab, semicolon or spaces between. A
+// title may stand between them, and "12." or "12)" is a number too:
 //
 //   12, https://youtu.be/abcdefghijk
 //   १३	https://www.youtube.com/watch?v=lmnopqrstuv
-//   # a line starting with # and a space is a note; a header without a number is skipped
+//   # a line starting with # and a space is a note; a header above the first hymn is skipped
 //
 // Only the video id is read from a link, never the page. YouTube's own data
 // says whether a video may be played here (public and embeddable); one that
@@ -25,23 +26,26 @@ export function parseHymnLinks(text) {
   const links = [];
   const problems = [];
   const hymnOf = new Map(); // video id → number
-  const lines = String(text ?? '').replace(/^﻿/, '').split(/\r\n?|\n/);
+  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r\n?|\n/);
   if (lines.length > MAX_LINES) return { links, problems: [`The list has ${lines.length} lines; at most ${MAX_LINES} are read`] };
   lines.forEach((raw, i) => {
     const line = i + 1;
     const s = raw.trim();
     if (!s || /^#(?!\d)/.test(s)) return; // a note; #12 is hymn 12
-    const m = /^"?#?(\d{1,4})"?(?:\s*[,;\t]\s*|\s+)(.*)$/.exec(westernDigits(s));
+    const m = /^"?#?(\d{1,4})"?(?:[.):]\s*|\s*[,;\t]\s*|\s+(?:[-\u2013]\s+)?)(.*)$/.exec(westernDigits(s));
     if (!m) {
-      // A header ("Number, Link") names its columns and has no number.
-      if (!links.length && !problems.length && !/\d/.test(westernDigits(s))) return;
+      // A header ("Number, Link", "Hymnal 2024") doesn't start with a number and has no link.
+      if (!links.length && !problems.length && !/^"?#?\d/.test(westernDigits(s)) && !/https?:|youtu/i.test(s)) return;
       problems.push(`Line ${line}: needs a hymn number, then a YouTube link`);
       return;
     }
     const number = Number(m[1]);
     // The rest as it was typed: a link must not have its own digits changed.
     const rest = s.slice(s.length - m[2].length).trim();
-    const word = rest.split(/[,;\t ]+/).map((w) => w.replace(/^"|"$/g, '')).find((w) => parseVideoUrl(w));
+    const words = rest.split(/[,;\t ]+/).map((w) => w.replace(/^["(<]+|[">)]+$/g, '')).filter(Boolean);
+    // A link if there is one; else the last word that is a video id (a title before it may hold an 11-letter word).
+    const isLink = (w) => /^https?:|youtu|\//i.test(w);
+    const word = words.some(isLink) ? words.find((w) => isLink(w) && parseVideoUrl(w)) : words.findLast((w) => parseVideoUrl(w));
     const videoId = word ? parseVideoUrl(word) : null;
     if (number < 1) problems.push(`Line ${line}: ${m[1]} is not a hymn number`);
     else if (!videoId) problems.push(`Line ${line}: hymn ${number} has no YouTube link this can read`);

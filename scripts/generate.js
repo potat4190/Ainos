@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { openDb, tx } from '../server/db.js';
 import { hashPasswordSync as hashPassword } from '../server/auth.js';
 import { integratedLoudness, samplePeakDb } from '../server/loudness.js';
-import { mulberry32, seededId, hashSeed, clamp, searchText, fold } from '../server/util.js';
+import { mulberry32, seededId, hashSeed, clamp, searchText, sectionText, fold } from '../server/util.js';
 import { renderTrack, renderMelody, melodyTimeline, master, downsample2, encodeWav16 } from './synth.js';
 import { HYMNS, HYMN_ARTIST, HYMN_ALBUM } from './hymns.js';
 import { YOUTUBE_VIDEOS, YOUTUBE_ADDED, thumbnailUrl } from './youtube-videos.js';
@@ -421,7 +421,7 @@ function addHymns(db, { dataDir, quick, SR, insArtist, insAlbum, insTrack, insFi
       for (const theme of h.themes) insTheme.run(songId, theme);
       h.scripture.forEach((ref, i) => insScripture.run(songId, ref, i));
       insSource.run(HYMN_IDS.source(h.slug), songId, trackId);
-      for (const s of h.sections) insSection.run(HYMN_IDS.section(h.slug, s.label), songId, 'en', s.label, s.lines.join('\n'), searchText(s.lines.join(' '), ''));
+      for (const s of h.sections) insSection.run(HYMN_IDS.section(h.slug, s.label), songId, 'en', s.label, s.lines.join('\n'), sectionText(s.lines));
       insArrangement.run(HYMN_IDS.arrangement(h.slug, 'all'), songId, 'All verses', JSON.stringify(hymnOrder(h)));
       insArrangement.run(HYMN_IDS.arrangement(h.slug, 'recording'), songId, 'Recording', JSON.stringify(hymnOrder(h, h.audioVerses)));
       insTimings.run(HYMN_IDS.timings(h.slug), HYMN_IDS.source(h.slug), HYMN_IDS.arrangement(h.slug, 'recording'), JSON.stringify(hymnTimings(h)), created);

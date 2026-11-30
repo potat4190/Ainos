@@ -1,21 +1,20 @@
 import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';
-import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sqliteStore, postgresStore, inList } from './store.js';
 import { Router, HttpError, sendJson, readJson, serveFile, serveRange, safeJoin } from './http.js';
 import {
   hashPassword, verifyPassword, validateCredentials, createSession, destroySession, purgeExpiredSessions, sessionCookie, clearCookie,
-  userFromRequest, rateLimiter, rateLimit, purgeRateLimits, signMediaPath, verifyMediaSignature,
+  userFromRequest, liveSessions, rateLimiter, rateLimit, purgeRateLimits, signMediaPath, verifyMediaSignature,
 } from './auth.js';
 import { Catalog } from './catalog.js';
 import { Recommender } from './recommend.js';
 import { EventPipeline, STREAM_THRESHOLD_MS } from './events.js';
 import { ConnectHub } from './connect.js';
 import { normalizationGainDb } from './loudness.js';
-import { resetDemo, isDemo, noDemo, DEMO_USERNAMES, DEMO_PLACEHOLDERS, DEMO_SESSION_TTL_MS } from './demo.js';
+import { resetDemo, isDemo, noDemo, limitKey, DEMO_USERNAMES, DEMO_PLACEHOLDERS, DEMO_SESSION_TTL_MS } from './demo.js';
 import { randomId, toUri, searchText } from './util.js';
 import { createScripture, DEFAULT_VERSIONS } from './scripture.js';
 import { referenceName } from '../public/js/bible-ref.js';
@@ -26,6 +25,8 @@ import { createSearch } from './search.js';
 import { WORSHIP_CHANNELS } from '../scripts/worship-channels.js';
 import { parseAdminIds, assertAdmin, isAdmin } from './admin.js';
 import { audit } from './audit.js';
+import { memberOrgIds, lockUser } from './orgs.js';
+import { songOpen } from './hymnals.js';
 import { int, usfmRef } from './validate.js';
 import { SECTION_LABEL } from './songs.js';
 import { register as registerListenerRoutes, songLyrics, langParam } from './listener-routes.js';
@@ -85,6 +86,7 @@ export async function createApp({
   if (!secret) secret = fs.readFileSync(path.join(dataDir, 'secret.key'), 'utf8').trim();
 
   const catalog = new Catalog(store);
+  const songSearch = createSearch({ store, catalog });
   const recommender = new Recommender(store);
   const events = new EventPipeline(store, eventLogDir, { onStreams: (n) => recommender.noteNewStreams(n) });
   const hub = new ConnectHub();
@@ -96,15 +98,18 @@ export async function createApp({
   const metrics = { started_at: Date.now(), requests: 0, media_range_requests: 0, media_full_requests: 0, media_bytes_requested: 0 };
 
   // Housekeeping: expired sessions, old mix snapshots and old rate-limit windows
-  // are never read again; search rows written by older versions get folded text.
-  const housekeeping = () => Promise.all([purgeExpiredSessions(store), recommender.pruneSnapshots(), purgeRateLimits(store), catalog.foldMissing()])
+  // are never read again; search rows and lyrics written by older versions get folded text.
+  const housekeeping = () => Promise.all([purgeExpiredSessions(store), recommender.pruneSnapshots(), purgeRateLimits(store), catalog.foldMissing(), songSearch.foldSections()])
     .catch((err) => log('[housekeeping]', err.message));
   housekeeping();
   const housekeepingTimer = setInterval(housekeeping, 6 * 3600 * 1000);
   housekeepingTimer.unref?.();
+  // A session may end on another server (logged out everywhere, a new password):
+  // its open streams are closed here within a minute.
+  const streamTimer = setInterval(() => hub.dropEnded((tokens) => liveSessions(store, tokens)).catch((err) => log('[connect]', err.message)), 60_000);
+  streamTimer.unref?.();
 
   const clientIp = (req) => clientAddress(req, { trustProxy });
-  const songSearch = createSearch({ store, catalog });
   const liveSearch = createLiveSearch({ store, youtube, dailyCap: youtubeDailySearchCap, verifiedChannels, clientIp, log });
 
   const r = new Router();
@@ -144,7 +149,13 @@ export async function createApp({
     const { username, password } = await readJson(req);
     const row = typeof username === 'string' ? await store.get('SELECT id, password_hash FROM users WHERE lower(username) = lower(?) AND is_simulated = 0', [username]) : null;
     if (!row || typeof password !== 'string' || !(await verifyPassword(password, row.password_hash))) throw new HttpError(401, 'Wrong username or password', 'bad_credentials');
-    const token = await createSession(store, row.id);
+    // Under a lock: a password changed (which ends every session) while this one was being checked lets nobody in.
+    const token = await store.tx(async (t) => {
+      await lockUser(t, row.id);
+      const now = await t.get('SELECT password_hash FROM users WHERE id = ?', [row.id]);
+      if (now?.password_hash !== row.password_hash) throw new HttpError(401, 'Wrong username or password', 'bad_credentials');
+      return createSession(t, row.id);
+    });
     sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(token, { secure: isSecure(req, { trustProxy }) }) });
   });
 
@@ -213,7 +224,7 @@ export async function createApp({
   // Returns whether YouVersion may be called: past the app-wide daily budget,
   // Scripture keeps answering from the fallback instead of spending the key's quota.
   async function scriptureLimit(req, user) {
-    const who = isDemo(user) ? `demo:${crypto.createHash('sha256').update(user.token).digest('hex').slice(0, 24)}` : `user:${user.id}`;
+    const who = limitKey(user);
     await rateLimit(store, `scripture:${who}`, { limit: 60, windowSec: 60, message: 'Too many Scripture requests, try again in a minute' });
     await rateLimit(store, `scripture:${who}`, { limit: 600, windowSec: 86_400, message: 'Daily Scripture limit reached, try again tomorrow' });
     try {
@@ -274,9 +285,10 @@ export async function createApp({
     sendJson(res, 200, { bible_version: id });
   })));
 
-  // A global song (org songs arrive with churches in Phase 5), or 404.
-  async function globalSong(id) {
-    const song = typeof id === 'string' && id.length <= 64 ? await store.get('SELECT id, org_id FROM songs WHERE id = ?', [id]) : null;
+  // A global song the user may see (a hymn needs its hymnal open to them), or 404.
+  async function globalSong(id, user) {
+    const open = songOpen('s', await memberOrgIds(store, user));
+    const song = typeof id === 'string' && id.length <= 64 ? await store.get(`SELECT s.id, s.org_id FROM songs s WHERE s.id = ? AND ${open.sql}`, [id, ...open.params]) : null;
     if (!song || song.org_id !== null) throw new HttpError(404, 'Song not found');
     return song;
   }
@@ -294,19 +306,19 @@ export async function createApp({
   // see: global sections and arrangements and their own orgs', and every
   // source with its timings.
   r.get('/api/songs/:id', auth(async ({ res, user, params, query }) => {
-    const song = await globalSong(params.id);
+    const song = await globalSong(params.id, user);
     const row = await store.get('SELECT id, title, artist, language, public_domain FROM songs WHERE id = ?', [song.id]);
     const ids = (await store.all("SELECT track_id FROM song_sources WHERE song_id = ? AND source = 'ainos' AND track_id IS NOT NULL ORDER BY id", [song.id])).map((r) => r.track_id);
     const lyrics = await songLyrics(store, catalog, song.id, user, langParam(query));
     sendJson(res, 200, { ...row, public_domain: row.public_domain === 1, tracks: ids.length ? await catalog.tracksByIds(ids) : [], ...lyrics });
   }));
-  r.get('/api/songs/:id/scripture', auth(async ({ res, params }) => {
-    const song = await globalSong(params.id);
+  r.get('/api/songs/:id/scripture', auth(async ({ res, user, params }) => {
+    const song = await globalSong(params.id, user);
     sendJson(res, 200, await songScripture(song.id));
   }));
   r.put('/api/songs/:id/scripture', auth(async ({ req, res, user, params }) => {
     assertAdmin(user, adminIds);
-    const song = await globalSong(params.id);
+    const song = await globalSong(params.id, user);
     const { references } = await readJson(req);
     if (!Array.isArray(references) || references.length > 20) throw new HttpError(400, 'references must be a list of at most 20', 'invalid_input');
     const refs = references.map((item, i) => {
@@ -432,6 +444,7 @@ export async function createApp({
   // stopped) and too few songs found, YouTube may be searched once and its best
   // music videos added (server/live-search.js); `live` says what happened.
   r.get('/api/search', auth(async ({ req, res, user, query }) => {
+    await rateLimit(store, `${limitKey(user)}:search`, { limit: 120, windowSec: 60, message: 'Too many searches, wait a minute' });
     const q = (query.get('q') || '').slice(0, 100);
     let result = await songSearch.search(q, user);
     // Songs found by their words, a theme or Scripture may not be the song looked
@@ -712,7 +725,7 @@ export async function createApp({
   // instance has its own hub, so devices only see each other when their
   // requests land on the same instance.
   r.get('/api/connect/dealer', auth(({ req, res, user, query }) => {
-    hub.open(user.id, req, res, { id: query.get('device_id'), name: query.get('name'), type: query.get('type') });
+    hub.open(user.id, req, res, { id: query.get('device_id'), name: query.get('name'), type: query.get('type'), session: user.token });
     return 'stream';
   }));
   r.get('/api/connect/devices', auth(({ res, user }) => sendJson(res, 200, { devices: hub.devices(user.id) })));
@@ -833,6 +846,7 @@ export async function createApp({
     hub.close();
     recommender.stop();
     clearInterval(housekeepingTimer);
+    clearInterval(streamTimer);
     server.closeAllConnections?.();
     return new Promise((resolve) => {
       const done = () => store.close().then(resolve, resolve);

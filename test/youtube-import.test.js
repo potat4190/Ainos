@@ -307,3 +307,29 @@ test('DELETE /api/admin/youtube/:videoId hides a video; importing it again as ad
   assert.equal(back.json.status, 'restored');
   assert.equal((await songsFor(listener, 'admin song')).length, 1);
 });
+
+test('a moved video leaves the setlists that picked it, and keeps only timings of the very same words', async () => {
+  const now = Date.now();
+  const song = async (id, lines) => {
+    await store.run("INSERT INTO songs (id, title, artist, language, ccli_number, public_domain, org_id, created_by, created_at, updated_at) VALUES (?, ?, 'Mover', 'en', NULL, 0, NULL, NULL, ?, ?)", [id, id, now, now]);
+    await store.run("INSERT INTO song_sections (id, song_id, language, label, lines, folded, org_id) VALUES (?, ?, 'en', 'V1', ?, '', NULL)", [`${id}-v1`, id, lines.join('\n')]);
+  };
+  await song('move-a', ['First made-up line', 'Second made-up line']);
+  await song('move-same', ['First made-up line', 'Second made-up line']);
+  await song('move-other', ['Quite different', 'Altogether so']);
+  const { sourceId } = await importVideo(store, video(vid(80), 'Moving Song', 'Mover'), { via: 'admin', songId: 'move-a', now });
+  await store.run("INSERT INTO lyric_timings (id, source_id, language, arrangement_id, offset_ms, timings, created_by, org_id, updated_at) VALUES ('move-t', ?, 'en', 'an-order', 0, ?, NULL, NULL, 1)",
+    [sourceId, JSON.stringify([{ label: 'V1', line: 0, ms: 1000 }, { label: 'V1', line: 1, ms: 5000 }])]);
+  await store.run("INSERT INTO orgs (id, name, default_language, created_by, created_at) VALUES ('move-org', 'Move Church', 'en', 1, 0)");
+  await store.run("INSERT INTO setlists (id, org_id, name, service_date, created_by, updated_at) VALUES ('move-set', 'move-org', 'Set', NULL, NULL, 0)");
+  await store.run("INSERT INTO setlist_items (id, setlist_id, position, kind, song_id, source_id) VALUES ('move-item', 'move-set', 0, 'song', 'move-a', ?)", [sourceId]);
+  const move = (to) => importVideo(store, video(vid(80), 'Moving Song', 'Mover'), { via: 'admin', songId: to, now });
+
+  assert.equal((await move('move-same')).status, 'moved');
+  assert.equal((await store.get("SELECT source_id FROM setlist_items WHERE id = 'move-item'")).source_id, null);
+  assert.equal((await store.get("SELECT arrangement_id FROM lyric_timings WHERE id = 'move-t'")).arrangement_id, null, 'kept, without the other song’s order');
+  assert.equal((await move('move-other')).status, 'moved');
+  assert.equal(await count("SELECT COUNT(*) AS n FROM lyric_timings WHERE id = 'move-t'"), 0);
+  const log = await store.all("SELECT details FROM audit_log WHERE action = 'youtube.move' AND target_id = ?", [sourceId]);
+  assert.ok(log.some((x) => JSON.parse(x.details).timings_removed === 1));
+});

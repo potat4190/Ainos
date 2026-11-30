@@ -258,3 +258,105 @@ test('a hymnal’s words stay the hymnal’s: no edits to a church’s own hymna
   assert.deepEqual(after.sections.map((s) => [s.label, s.lines, s.own]), [['V1', ['हाम्रो शब्द'], true], ['V1', ['नयाँ लाइन'], false]]);
   assert.deepEqual((await leader.get(url(`/${nd}`))).json.arrangements.map((a) => a.name), ['Second verse', 'Default']);
 });
+
+test('a saved setlist stays editable when something in it has gone', async () => {
+  const setlist = (await leader.post(`/api/orgs/${org}/setlists`, { name: 'Left behind' })).json.id;
+  const path = `/api/orgs/${org}/setlists/${setlist}`;
+  const put = (items) => leader.putJson(`${path}/items`, { items });
+  const book = (hymns) => hymnal({ id: 'cs-gone', license: 'CC BY 4.0', hymns });
+  const [one, two] = [{ number: 1, title: 'एक', lyrics: 'पद १\nएक लाइन\n\nपद २\nदुई लाइन' }, { number: 2, title: 'दुई', lyrics: 'पद १\nअर्को लाइन' }];
+  await importHymnal(db(), book([one, two]));
+  const [a, b] = [hymnSongId('cs-gone', 1), hymnSongId('cs-gone', 2)];
+  const order = (await leader.get(url(`/${a}`))).json.arrangements.find((x) => x.name === 'Default');
+  const source = await db().get("SELECT id FROM song_sources WHERE song_id = ? AND source = 'ainos'", [HYMN]);
+  const items = [
+    { kind: 'song', song_id: a, arrangement_id: order.id }, { kind: 'song', song_id: b },
+    { kind: 'song', song_id: HYMN, source_id: source.id }, { kind: 'text', text: 'Welcome' },
+  ];
+  assert.equal((await put(items)).status, 200);
+
+  // The hymnal again, without hymn 2: hymn 1's order keeps its id.
+  await importHymnal(db(), book([one]));
+  let s = (await leader.get(path)).json.items;
+  assert.equal(s[0].arrangements.some((x) => x.id === order.id && x.name === 'Default'), true, 'the order keeps its id');
+  assert.deepEqual(s.map((x) => !!x.missing), [false, true, false, false]);
+  assert.deepEqual((await put([...items].reverse())).json.items.map((x) => x.song_id), [null, HYMN, b, a], 'and the setlist can still be changed');
+
+  // A recording that moved to another song, and an order that is gone: back to the usual ones.
+  const other = await makeSong('Elsewhere now');
+  await db().run('UPDATE song_sources SET song_id = ? WHERE id = ?', [other.id, source.id]);
+  await db().run('DELETE FROM song_arrangements WHERE id = ?', [order.id]);
+  s = (await put([...items, { kind: 'blank' }])).json;
+  assert.deepEqual(s.items?.map((x) => [x.arrangement_id, x.source_id]), [[null, null], [null, null], [null, null], [null, null], [null, null]]);
+  await db().run('UPDATE song_sources SET song_id = ? WHERE id = ?', [HYMN, source.id]);
+
+  // Only what it already held: anything newly sent must be there.
+  const fresh = (await leader.post(`/api/orgs/${org}/setlists`, { name: 'Fresh' })).json.id;
+  for (const item of [{ kind: 'song', song_id: b }, { kind: 'song', song_id: a, arrangement_id: order.id }, { kind: 'song', song_id: a, source_id: source.id }]) {
+    assert.equal((await leader.putJson(`/api/orgs/${org}/setlists/${fresh}/items`, { items: [item] })).status, 400, JSON.stringify(item));
+  }
+  assert.equal((await put([{ kind: 'song', song_id: HYMN, arrangement_id: order.id }])).status, 400, 'nor a pick saved with another song');
+});
+
+test('timings made for another order don’t drive the slides', async () => {
+  const source = await db().get("SELECT id FROM song_sources WHERE song_id = ? AND source = 'ainos'", [HYMN]);
+  const shown = async (arrangement) => (await operator.get(url(`/${HYMN}/slides${arrangement ? `?arrangement=${arrangement}` : ''}`))).json.item;
+  const usual = await shown();
+  assert.equal(usual.hasTimings, true, 'the recording’s own order is timed');
+  const times = (item) => item.slides.map((s) => s.startMs).filter((ms) => ms !== undefined);
+  assert.deepEqual(times(usual), [...times(usual)].sort((x, y) => x - y));
+  const back = (await leader.post(url(`/${HYMN}/arrangements`), { name: 'Backwards', section_order: ['V2', 'V1'] })).json;
+  const jumpy = await shown(back.id);
+  assert.deepEqual([jumpy.hasTimings, times(jumpy)], [false, []]);
+  const first = (await leader.post(url(`/${HYMN}/arrangements`), { name: 'First and second', section_order: ['V1', 'V2'] })).json;
+  assert.equal((await shown(first.id)).hasTimings, true);
+  assert.ok(source);
+});
+
+test('words in another language leave the order on the slides alone', async () => {
+  const song = await makeSong('Two tongues');
+  const before = (await operator.get(url(`/${song.id}/slides`))).json.item.slides.map((s) => s.label);
+  assert.equal((await leader.putJson(url(`/${song.id}/lyrics`), { language: 'ne', text: 'पद १\nएउटा लाइन' })).status, 200);
+  assert.deepEqual((await operator.get(url(`/${song.id}/slides`))).json.item.slides.map((s) => s.label), before);
+  assert.equal((await leader.putJson(url(`/${song.id}/lyrics`), { text: 'Verse 1\nOnly this' })).status, 200);
+  assert.deepEqual((await operator.get(url(`/${song.id}/slides`))).json.item.slides.map((s) => s.label), ['V1']);
+});
+
+test('a church’s own hymnal without its permission hides its songs from that church too', async () => {
+  const own = hymnSongId('cs-own', 1);
+  const seen = async () => ({
+    list: (await leader.get(url())).json.some((s) => s.id === own),
+    song: (await leader.get(url(`/${own}`))).status,
+    slides: (await operator.get(url(`/${own}/slides`))).status,
+    search: JSON.stringify((await leader.get(`/api/search?q=${encodeURIComponent('पहिलो लाइन')}`)).json).includes(own),
+  });
+  assert.deepEqual(await seen(), { list: true, song: 200, slides: 200, search: true });
+  await db().run("UPDATE hymnals SET permission_note = '' WHERE id = 'cs-own'");
+  assert.deepEqual(await seen(), { list: false, song: 404, slides: 404, search: false });
+  await db().run("UPDATE hymnals SET permission_note = 'Test permission' WHERE id = 'cs-own'");
+  // A hymnal the church may not use doesn't give its name or number away, but its license still holds.
+  const nd = hymnSongId('cs-nd', 1);
+  await importHymnal(db(), hymnal({ id: 'cs-elsewhere', license: 'CC BY-ND 4.0', hymns: [{ number: 7, title: 'बाहिर', lyrics: 'पद १\nबाहिरको लाइन' }] }), { orgId: orgB });
+  const by = hymnSongId('cs-by', 1);
+  await db().run("INSERT INTO hymnal_entries (hymnal_id, number, song_id) VALUES ('cs-elsewhere', 99, ?)", [by]);
+  const d = (await leader.get(url(`/${by}`))).json;
+  assert.deepEqual([d.hymnal, d.can_edit_lyrics], [{ name: 'Test Hymnal', number: 1 }, false]);
+  await db().run("DELETE FROM hymnal_entries WHERE hymnal_id = 'cs-elsewhere' AND number = 99");
+  assert.ok(nd);
+});
+
+test('someone removed while a change was on its way changes nothing', async () => {
+  const { orgTx, requireRole } = await import('../server/orgs.js');
+  const user = { id: await userId('cs-leader'), username: 'cs-leader' };
+  assert.equal((await requireRole(db(), user, org, 'song.edit')).role, 'leader');
+  await db().run('DELETE FROM org_members WHERE org_id = ? AND user_id = ?', [org, user.id]);
+  let wrote = false;
+  const write = () => orgTx(db(), user, org, 'song.edit', () => { wrote = true; });
+  await assert.rejects(write(), { status: 404 });
+  await addMember(org, 'cs-leader', 'member');
+  await assert.rejects(write(), { status: 403 });
+  assert.equal(wrote, false);
+  await db().run("UPDATE org_members SET role = 'leader' WHERE org_id = ? AND user_id = ?", [org, user.id]);
+  await write();
+  assert.equal(wrote, true);
+});

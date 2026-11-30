@@ -1,6 +1,6 @@
 // Read models for the catalog. Shapes are loosely modelled on the Spotify Web
 // API (id + uri + nested simplified artist/album objects).
-import { toUri, fold, searchText } from './util.js';
+import { toUri, fold, searchText, words } from './util.js';
 import { inList } from './store.js';
 import { THEMES } from './songs.js';
 
@@ -39,8 +39,7 @@ export function trackDto(r) {
 const round = (v, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 
 // ---- search: prefix matching over title/subtitle words, titles weigh 5x ----
-// Marks belong to their word: Devanagari vowel signs are marks, for example.
-export const words = (s) => fold(s || '').match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+export { words };
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
 /** Score one document for the query terms; 0 = not every term matched. */

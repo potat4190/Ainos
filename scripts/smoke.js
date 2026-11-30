@@ -128,6 +128,12 @@ if (hymn?.song_id) {
   check(lyrics?.sections?.length > 0 && rec?.timings?.[0]?.timings?.length > 0, 'the hymn has lyrics and synced timings');
   if (rec) check((await call('GET', `/api/sources/${rec.id}/timings?lang=en`)).json?.timings?.length > 0, 'its recording’s timings route answers');
 }
+// Search beyond titles: a line of the words, a passage, a theme.
+const matched = async (q, kind) => (await call('GET', '/api/search?q=' + encodeURIComponent(q))).json?.songs?.items?.some((x) => x.name === 'Amazing Grace' && x.match?.kind === kind);
+check(await matched('saved a wretch like me', 'lyrics'), 'search finds a hymn by a line of its words');
+check(await matched('ephesians 2:8', 'scripture'), 'search finds a hymn by its Scripture');
+check(await matched('grace songs', 'theme'), 'search finds a hymn by its theme');
+check((await call('GET', '/api/browse/genres')).json?.themes?.some((x) => x.theme === 'grace'), 'the themes are listed');
 const votd = (await call('GET', '/api/scripture/votd')).json;
 check(!!votd?.reference, `Verse of the Day (${votd?.source})`);
 await call('GET', '/api/scripture/NOPE.1', undefined, { expect: 400 });
@@ -158,6 +164,11 @@ if (!likedBefore) await call('DELETE', `/api/me/liked/${track.id}`);
 if (!followedBefore) await call('DELETE', `/api/me/following/${track.artist.id}`);
 await call('POST', '/api/me/language', { language: me.language }); // the endpoint works; the saved language stays as it was
 await call('POST', '/api/playlists', { name: 'evil' }, { expect: 403, headers: { Origin: 'https://evil.example' } });
+// The shared demo's account is everyone's: no renaming, new password, logging out the others or deleting.
+await call('PATCH', '/api/me', { display_name: 'Smoke' }, { expect: 403 });
+await call('POST', '/api/me/password', { current_password: 'x', new_password: 'not-used-here' }, { expect: 403 });
+await call('POST', '/api/sessions/revoke-all', {}, { expect: 403 });
+await call('DELETE', '/api/me', { password: 'x' }, { expect: 403 });
 // Phase 5: the listener demo can't make a church.
 await call('POST', '/api/orgs', { name: 'Smoke Church' }, { expect: 403 });
 await call('POST', '/api/auth/logout', {});
@@ -179,6 +190,20 @@ if (orgs?.length) {
     check(songs.some((i) => i.hasTimings && i.slides.some((s) => Number.isFinite(s.startMs))), 'a hymn has timed slides for automatic mode');
     check(deck?.items?.some((i) => i.kind === 'scripture' && i.slides[0]?.lines?.length), 'the Scripture reading has a slide');
   }
+  // The church's songs: the list, one song and its slides.
+  const list = (await call('GET', `/api/orgs/${org.id}/songs`)).json;
+  const song = list?.find((x) => x.title === 'Amazing Grace');
+  check(!!song, 'the church lists the songs it may use');
+  if (song) {
+    const one = (await call('GET', `/api/orgs/${org.id}/songs/${song.id}`)).json;
+    check(one?.sections?.length > 0 && Array.isArray(one.arrangements), 'a church song has its words and arrangements');
+    const deck = (await call('GET', `/api/orgs/${org.id}/songs/${song.id}/slides`)).json;
+    check(deck?.item?.slides?.length > 0, 'a single song has slides to present');
+  }
+  check(Array.isArray((await call('GET', `/api/orgs/${org.id}/audit`)).json?.entries), 'its activity log answers');
+  // Everyone shares the demo church: it can't be renamed or deleted.
+  await call('PATCH', `/api/orgs/${org.id}`, { name: 'Smoke Church' }, { expect: 403 });
+  await call('DELETE', `/api/orgs/${org.id}`, { name: 'not its name' }, { expect: 403 });
   await call('POST', '/api/orgs', { name: 'Another Church' }, { expect: 403 });
   await call('GET', '/api/orgs/no-such-org', undefined, { expect: 404 });
 }
