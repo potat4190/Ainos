@@ -2,10 +2,11 @@
 // paste-lyrics dialog, slide preview strip) and one setlist. Everything is
 // saved on the server; the server checks every permission again, so the
 // buttons shown here are only a convenience.
-import { h, icon, clear, toast, promptDialog, safely } from './ui.js';
+import { h, icon, clear, toast, formDialog, safely } from './ui.js';
 import { api } from './api.js';
 import { t, getSongLang, UI_LOCALE, errorText, sectionName } from './i18n.js';
-import { parseLyrics } from './lyrics-parse.js';
+import { num, plural, enc, orgUrl, fmtDate, rememberChurch, openDialog, field, slideThumb, pasteLyrics, loadChurch } from './church-ui.js';
+import { settingsCard, activityCard } from './church-admin.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { openPresentDialog } from './present/present.js';
 import { forgetSyncTargets } from './tapsync.js';
@@ -16,48 +17,11 @@ const CHURCH_DEMO = 'church-demo';
 const isChurchDemo = (app) => app?.me?.username?.toLowerCase() === CHURCH_DEMO;
 const READINGS = ['PSA.100.4-5', 'PSA.23', 'PSA.95.1-7', 'ISA.40.28-31', 'MAT.5.3-12', 'JHN.3.16-17', 'ROM.12.1-2', 'PHP.4.6-7'];
 
-// "Blessed Assurance", Fanny Crosby, 1873: public domain.
-const SAMPLE = `Verse 1
-Blessed assurance, Jesus is mine!
-O what a foretaste of glory divine!
-Heir of salvation, purchase of God,
-Born of His Spirit, washed in His blood.
-
-Chorus
-This is my story, this is my song,
-Praising my Savior all the day long;
-This is my story, this is my song,
-Praising my Savior all the day long.
-
-Verse 2
-Perfect submission, perfect delight,
-Visions of rapture now burst on my sight;
-Angels descending bring from above
-Echoes of mercy, whispers of love.
-
-Chorus`;
-
-const num = (n) => new Intl.NumberFormat(UI_LOCALE).format(n);
-const plural = (base, n) => t(n === 1 ? `${base}1` : `${base}N`, { n: num(n) });
-const enc = encodeURIComponent;
-const orgUrl = (orgId, rest = '') => `/api/orgs/${enc(orgId)}${rest}`;
-
 function nextSundayUtc() {
   const d = new Date();
   d.setUTCDate(d.getUTCDate() + ((7 - d.getUTCDay()) % 7));
   return d.toISOString().slice(0, 10);
 }
-function fmtDate(iso) {
-  if (!iso) return '';
-  try {
-    return new Intl.DateTimeFormat(UI_LOCALE, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${iso}T00:00:00Z`));
-  } catch { return iso; }
-}
-
-// The church shown last, so the dashboard opens where the user left it.
-const CHURCH_KEY = 'ainos.church';
-const rememberedChurch = () => { try { return localStorage.getItem(CHURCH_KEY); } catch { return null; } };
-const rememberChurch = (id) => { try { localStorage.setItem(CHURCH_KEY, id); } catch { /* storage blocked */ } };
 
 // ---------------------------------------------------------------- start
 
@@ -77,38 +41,6 @@ export async function onStart(app) {
 }
 
 // ---------------------------------------------------------------- dialogs
-
-/** A modal <dialog> built with h(); resolves when it closes. */
-function openDialog({ title, body, actions = [], wide = false }) {
-  const closeBtn = h('button', { type: 'button', class: 'icon-btn ch-dlg-close', 'aria-label': t('cancel') }, icon('close'));
-  const dlg = h('dialog', { class: `ch-dialog${wide ? ' ch-dialog-wide' : ''}` },
-    h('div', { class: 'ch-dlg-head' }, h('h2', {}, title), closeBtn),
-    h('div', { class: 'ch-dlg-body' }, body),
-    actions.length ? h('div', { class: 'dialog-actions' }, actions) : null);
-  closeBtn.addEventListener('click', () => dlg.close());
-  dlg.addEventListener('close', () => dlg.remove());
-  document.body.append(dlg);
-  dlg.showModal();
-  return dlg;
-}
-
-function field(label, control) {
-  return h('label', { class: 'ch-field' }, h('span', { class: 'ch-field-label' }, label), control);
-}
-
-/** A 16:9 slide thumbnail. */
-function slideThumb(slide, n, { kind = 'song', caption = '' } = {}) {
-  const lines = slide.lines || [];
-  const roman = Array.isArray(slide.roman) ? slide.roman : null; // Nepali words with Roman beneath (script "both")
-  const chars = lines.join(' ').length + (roman ? roman.join(' ').length : 0);
-  const size = chars < 70 ? 'fs-l' : chars < 150 ? 'fs-m' : 'fs-s';
-  return h('figure', { class: `ch-slide kind-${kind}` },
-    h('div', { class: `ch-screen ${size}` },
-      lines.length ? h('div', { class: 'st-lines' }, lines.map((l, i) => h('div', {}, l,
-        roman?.[i] && roman[i] !== l ? h('span', { class: 'st-roman', lang: 'ne-Latn' }, roman[i]) : null))) : null,
-      slide.attribution ? h('div', { class: 'st-sub' }, slide.attribution) : null),
-    h('figcaption', {}, h('span', { class: 'ch-slide-label' }, caption), h('span', { class: 'ch-slide-no' }, num(n))));
-}
 
 /**
  * Pick a song (global hymns + this church's songs), or a hymn from a hymnbook
@@ -309,85 +241,6 @@ function addTextSlide(onAdd) {
   text.focus();
 }
 
-/** Split a section into slides of at most 4 lines, for the preview (the server makes the real ones). */
-function previewSlides({ sections, arrangement }) {
-  const byLabel = new Map(sections.map((s) => [s.label, s]));
-  const out = [];
-  for (const label of arrangement) {
-    const s = byLabel.get(label);
-    if (!s) continue;
-    const n = Math.ceil(s.lines.length / 4) || 1;
-    const per = Math.ceil(s.lines.length / n);
-    for (let i = 0; i < s.lines.length; i += per) out.push({ label, lines: s.lines.slice(i, i + per) });
-  }
-  return out;
-}
-
-/** Paste lyrics → live preview → save as this church's song → onSaved(song). */
-function pasteLyrics(orgId, onSaved) {
-  const title = h('input', { class: 'ch-input', type: 'text', maxlength: '120', placeholder: t('chSongTitlePh') });
-  const artist = h('input', { class: 'ch-input', type: 'text', maxlength: '120' });
-  const text = h('textarea', { class: 'ch-input ch-lyrics', rows: '14', spellcheck: 'false', maxlength: '20000', placeholder: t('chLyricsPh') });
-  const note = h('p', { class: 'dim small ch-sample-note', hidden: true }, t('chSampleNote'));
-  const sectionsEl = h('div', { class: 'ch-sections' });
-  const slidesEl = h('div', { class: 'ch-thumbs ch-thumbs-sm' });
-  const slideCount = h('span', { class: 'ch-count' });
-  const ok = h('button', { type: 'button', class: 'btn btn-primary btn-sm', disabled: true }, icon('plus'), t('chAddToSetlist'));
-  let parsed = { sections: [], arrangement: [] };
-
-  const update = () => {
-    parsed = parseLyrics(text.value);
-    ok.disabled = !parsed.sections.length || !title.value.trim();
-    clear(sectionsEl);
-    clear(slidesEl);
-    if (!parsed.sections.length) {
-      sectionsEl.append(h('p', { class: 'dim small' }, t('chPasteEmpty')));
-      slideCount.textContent = '';
-      return;
-    }
-    for (const s of parsed.sections) {
-      sectionsEl.append(h('div', { class: `ch-sec sec-${s.label[0]}` },
-        h('span', { class: 'ch-sec-label' }, sectionName(s.label)),
-        h('span', { class: 'ch-sec-first' }, s.lines[0]),
-        s.needsReview ? h('span', { class: 'ch-tag', title: t('chNeedsReview') }, '?') : null,
-        h('span', { class: 'ch-sec-n' }, num(s.lines.length))));
-    }
-    const slides = previewSlides(parsed);
-    slideCount.textContent = num(slides.length);
-    slides.forEach((s, i) => slidesEl.append(slideThumb(s, i + 1, { caption: sectionName(s.label) })));
-  };
-  title.addEventListener('input', update);
-  text.addEventListener('input', update);
-  const sample = h('button', { type: 'button', class: 'ch-link', onclick: () => {
-    if (!title.value.trim()) { title.value = 'Blessed Assurance'; artist.value = 'Fanny Crosby'; }
-    text.value = SAMPLE;
-    note.hidden = false;
-    update();
-    text.focus();
-  } }, t('chTrySample'));
-
-  const left = h('div', { class: 'ch-paste-left' },
-    field(t('chSongTitle'), title), field(t('chArtist'), artist),
-    h('div', { class: 'ch-field' }, h('div', { class: 'ch-field-row' }, h('span', { class: 'ch-field-label' }, t('chLyrics')), sample), text),
-    note,
-    h('ul', { class: 'ch-help small muted' }, ['chHelp1', 'chHelp2', 'chHelp3'].map((k) => h('li', {}, t(k)))));
-  const right = h('div', { class: 'ch-paste-right' },
-    h('h3', { class: 'ch-modal-h' }, t('chSections')), sectionsEl,
-    h('h3', { class: 'ch-modal-h' }, t('chSlidesTitle'), ' ', slideCount), slidesEl);
-  const dlg = openDialog({
-    title: t('chPasteLyrics'), wide: true,
-    body: h('div', { class: 'ch-paste' }, left, right),
-    actions: [h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => dlg.close() }, t('cancel')), ok],
-  });
-  ok.addEventListener('click', safely(async () => {
-    const song = await api.post(orgUrl(orgId, '/songs'), { title: title.value.trim(), artist: artist.value.trim() || null, text: text.value });
-    dlg.close();
-    await onSaved(song);
-  }));
-  update();
-  title.focus();
-}
-
 // ---------------------------------------------------------------- editor
 
 const KIND_ICON = { song: 'play', scripture: 'library', text: 'queue', blank: 'nowplaying' };
@@ -413,14 +266,10 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
   const nameEl = h('strong', {});
   const dateEl = h('span', {});
   const sundayEl = h('span', { class: 'ch-pill', hidden: true }, t('chThisSunday'));
-  const switcher = orgs.length > 1
-    ? h('select', { class: 'ch-switch', 'aria-label': t('navChurch'), onchange: (e) => onChurchChange(e.target.value) },
-      orgs.map((o) => h('option', { value: o.id, selected: o.id === org.id }, o.name)))
-    : null;
   const header = h('header', { class: 'ch-head' },
     h('div', { class: 'ch-badge' }, icon('library')),
     h('div', { class: 'ch-head-text' },
-      h('div', { class: 'ch-eyebrow' }, t(`chRole_${org.role}`), switcher),
+      h('div', { class: 'ch-eyebrow' }, t(`chRole_${org.role}`), churchSwitcher(orgs, org, onChurchChange)),
       h('h1', { class: 'ch-name' }, org.name),
       h('div', { class: 'ch-date' }, sundayEl, nameEl, h('span', { class: 'ch-dot' }, '·'), dateEl),
       summary),
@@ -514,12 +363,12 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     : h('p', { class: 'dim small ch-readonly' }, t('chReadOnly'));
 
   const editBtn = can('setlist.edit') ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: safely(async () => {
-    const res = await promptDialog({ title: t('chEdit'), fields: [
-      { name: 'name', label: t('chSetlistName'), value: setlist.name, max: 100, required: true },
-      { name: 'service_date', label: t('chServiceDate'), value: setlist.service_date || '', max: 10, placeholder: nextSundayUtc() },
-    ] });
-    if (!res || !res.name) return;
-    await api.patch(orgUrl(org.id, `/setlists/${enc(setlist.id)}`), { name: res.name, service_date: res.service_date || null });
+    const saved = await formDialog({
+      title: t('chEdit'),
+      fields: setlistFields(setlist.name, setlist.service_date),
+      onSubmit: (v) => api.patch(orgUrl(org.id, `/setlists/${enc(setlist.id)}`), { name: v.name, service_date: v.service_date || null }),
+    });
+    if (!saved) return;
     setlist = await api.get(orgUrl(org.id, `/setlists/${enc(setlist.id)}`));
     await refresh();
   }) }, t('chEdit')) : null;
@@ -533,20 +382,36 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     h('div', { class: 'ch-card-head' }, h('div', {}, h('h2', {}, t('chSlidesTitle'), ' ', stripCount), h('p', { class: 'muted small' }, t('chSlidesSub')))),
     strip) : null;
 
-  el.append(h('div', { class: 'church' }, rolePreview(org, app), header, setlistCard, slidesCard, setlistsCard({ org, setlists, current: setlist.id, app }), hymnalCard(org, app), membersCard(org, app)));
+  el.append(h('div', { class: 'church' }, rolePreview(org, app), header, setlistCard, slidesCard, setlistsCard({ org, setlists, current: setlist.id, app }), ...churchCards(org, app)));
   await refresh();
 }
+
+const setlistFields = (name, date) => [
+  { name: 'name', label: t('chSetlistName'), value: name, max: 100, required: true },
+  { name: 'service_date', label: t('chServiceDate'), type: 'date', value: date || '' },
+];
+
+/** Every church the user belongs to, when there are several. */
+function churchSwitcher(orgs, org, onChurchChange) {
+  if (orgs.length < 2) return null;
+  return h('select', { class: 'ch-switch', 'aria-label': t('navChurch'), onchange: (e) => onChurchChange(e.target.value) },
+    orgs.map((o) => h('option', { value: o.id, selected: o.id === org.id }, o.name)));
+}
+
+/** The cards under a church's setlists. */
+const churchCards = (org, app) => [hymnalCard(org, app), membersCard(org, app), settingsCard(org, app), activityCard(org)].filter(Boolean);
 
 /** The church's other setlists, with "New setlist" for leaders. */
 function setlistsCard({ org, setlists, current }) {
   const can = (p) => org.permissions.includes(p);
   const newBtn = can('setlist.edit') ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: safely(async () => {
-    const res = await promptDialog({ title: t('chNewSetlist'), submitLabel: t('chNewSetlist'), fields: [
-      { name: 'name', label: t('chSetlistName'), max: 100, required: true },
-      { name: 'service_date', label: t('chServiceDate'), value: nextSundayUtc(), max: 10 },
-    ] });
-    if (!res || !res.name) return;
-    const s = await api.post(orgUrl(org.id, '/setlists'), { name: res.name, service_date: res.service_date || null });
+    const s = await formDialog({
+      title: t('chNewSetlist'),
+      submitLabel: t('chNewSetlist'),
+      fields: setlistFields('', nextSundayUtc()),
+      onSubmit: (v) => api.post(orgUrl(org.id, '/setlists'), { name: v.name, service_date: v.service_date || null }),
+    });
+    if (!s) return;
     location.hash = `#/setlist/${enc(s.id)}?org=${enc(org.id)}`;
   }) }, icon('plus'), t('chNewSetlist')) : null;
   const rows = setlists.map((s) => h('li', { class: `ch-setlist${s.id === current ? ' current' : ''}` },
@@ -586,16 +451,6 @@ function noChurch(el, app) {
     body.push(form);
   }
   el.append(h('section', { class: 'ch-card ch-nochurch' }, body));
-}
-
-/** The church to show: the one asked for, else the one last shown, else the first. */
-async function loadChurch(app, wanted) {
-  const orgs = await api.get('/api/me/orgs');
-  if (!orgs.length) return { orgs };
-  const id = [wanted, rememberedChurch()].find((x) => x && orgs.some((o) => o.id === x)) || orgs[0].id;
-  rememberChurch(id);
-  const [org, setlists] = await Promise.all([api.get(orgUrl(id)), api.get(orgUrl(id, '/setlists'))]);
-  return { orgs, org, setlists };
 }
 
 /** The setlist the dashboard opens on: the next service on or after today, else the latest. */
@@ -792,8 +647,8 @@ export async function church(el, params, app) {
   if (!s) {
     el.append(h('div', { class: 'church' }, rolePreview(org, app),
       h('header', { class: 'ch-head' }, h('div', { class: 'ch-badge' }, icon('library')),
-        h('div', { class: 'ch-head-text' }, h('div', { class: 'ch-eyebrow' }, t(`chRole_${org.role}`)), h('h1', { class: 'ch-name' }, org.name))),
-      setlistsCard({ org, setlists, current: null }), hymnalCard(org, app), membersCard(org, app)));
+        h('div', { class: 'ch-head-text' }, h('div', { class: 'ch-eyebrow' }, t(`chRole_${org.role}`), churchSwitcher(orgs, org, onChurchChange)), h('h1', { class: 'ch-name' }, org.name))),
+      setlistsCard({ org, setlists, current: null }), ...churchCards(org, app)));
     return;
   }
   await renderEditor(el, { org, orgs, setlistId: s.id, setlists, app, onChurchChange });

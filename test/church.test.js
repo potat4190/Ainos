@@ -60,6 +60,7 @@ test('a member of church A gets 404 for everything of church B', async () => {
     ['get', `/api/orgs/${orgA}/setlists/${setlistB}`], ['patch', `/api/orgs/${orgA}/setlists/${setlistB}`, { name: 'x' }],
     ['del', `/api/orgs/${orgA}/setlists/${setlistB}`], ['putJson', `/api/orgs/${orgA}/setlists/${setlistB}/items`, { items: [] }],
     ['get', `/api/orgs/${orgA}/setlists/${setlistB}/slides`],
+    ['delJson', `/api/orgs/${orgB}`, { name: 'Hope Chapel' }], ['get', `/api/orgs/${orgB}/audit`],
     ['get', '/api/orgs/no-such-org'], ['get', `/api/orgs/${'x'.repeat(200)}`],
   ];
   for (const [method, url, body] of urls) {

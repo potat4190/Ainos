@@ -212,3 +212,16 @@
 .ch-credit { margin: 2px 0 8px; font-size: 12px; }
 .ch-credit a { color: inherit; text-decoration: underline; }
 .ch-pick-credit:empty { display: none; }
+
+/* Church settings and activity (church-admin.js) */
+.ch-set { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; }
+.ch-set + .ch-set { border-top: 1px solid var(--line); }
+.ch-set > .btn, .ch-set > select { flex: none; }
+.ch-log-box summary { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; padding: 6px 0; border-radius: 6px; }
+.ch-log-box summary .icon { width: 18px; height: 18px; color: var(--accent); }
+.ch-log { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; }
+.ch-log li { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--line); }
+.ch-log time { flex: none; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .ch-set, .ch-log li { flex-wrap: wrap; gap: 6px 12px; }
+}

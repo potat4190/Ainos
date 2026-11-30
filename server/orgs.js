@@ -14,10 +14,12 @@ export const ROLE_CAN = Object.freeze({
   'projection.run': ['admin', 'leader', 'operator'],
   'members.manage': ['admin'],
   'org.edit': ['admin'],
+  'org.delete': ['admin'],
+  'org.audit': ['admin'],
 });
 
 // What the shared church demo may never do, even as the demo church's admin (spec 5.7).
-const CHURCH_DEMO_FORBIDDEN = new Set(['members.manage', 'org.edit']);
+const CHURCH_DEMO_FORBIDDEN = new Set(['members.manage', 'org.edit', 'org.delete']);
 
 /**
  * The role the church demo is "Viewing as" (spec 5.7 role preview): the

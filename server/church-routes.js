@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { HttpError, sendJson, readJson } from './http.js';
 import { hashPassword, createSession, sessionCookie, rateLimiter, rateLimit, setSessionDemoRole } from './auth.js';
 import { audit } from './audit.js';
-import { str, usfmRef, oneOf } from './validate.js';
+import { str, int, usfmRef, oneOf } from './validate.js';
 import { randomId, searchText } from './util.js';
 import { inList } from './store.js';
 import { referenceName } from './scripture.js';
@@ -19,6 +19,7 @@ import { assertNotDemo, resetChurchDemo, isChurchDemo, CHURCH_DEMO_USERNAME, CHU
 import { parseLyrics } from '../public/js/lyrics-parse.js';
 import { songLanguage, SONG_LANGUAGES, UI_LANGUAGE } from './languages.js';
 import { visibleHymnals, orgHymnal, hymnNumbers, hymnalEntries, slideHymns, hymnalCredit } from './hymnals.js';
+import { deleteOrg } from './org-wipe.js';
 import { inScript, SCRIPTS } from '../public/js/translit.js';
 
 export const LIMITS = Object.freeze({
@@ -136,8 +137,9 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
     const m = await requireRole(store, user, params.orgId, 'org.edit');
     const body = await readJson(req);
     const has = (k) => Object.prototype.hasOwnProperty.call(body ?? {}, k);
-    if (!has('name') && !has('hymnal_id')) throw bad('Nothing to change');
+    if (!has('name') && !has('hymnal_id') && !has('default_language')) throw bad('Nothing to change');
     const name = has('name') ? str(body.name, { name: 'name', min: 1, max: 80 }) : null;
+    const language = has('default_language') ? oneOf(body.default_language, SONG_LANGUAGES, { name: 'default_language' }) : null;
     // A hymnal can be picked only once its permission is recorded (spec 5.8).
     let hymnalId;
     if (has('hymnal_id')) {
@@ -149,12 +151,66 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
         await t.run('UPDATE orgs SET name = ? WHERE id = ?', [name, m.org_id]);
         await audit(t, { orgId: m.org_id, userId: user.id, action: 'org.rename', targetType: 'org', targetId: m.org_id, details: { before: m.org.name, after: name } });
       }
+      if (language !== null) {
+        await t.run('UPDATE orgs SET default_language = ? WHERE id = ?', [language, m.org_id]);
+        await audit(t, { orgId: m.org_id, userId: user.id, action: 'org.language', targetType: 'org', targetId: m.org_id, details: { before: m.org.default_language, after: language } });
+      }
       if (hymnalId !== undefined) {
         await t.run('UPDATE orgs SET hymnal_id = ? WHERE id = ?', [hymnalId, m.org_id]);
         await audit(t, { orgId: m.org_id, userId: user.id, action: 'org.hymnal', targetType: 'org', targetId: m.org_id, details: { before: m.org.hymnal_id, after: hymnalId } });
       }
     });
     sendJson(res, 200, await orgDto(user, m.org_id));
+  }));
+
+  // Deleting a church takes its setlists, songs, lyrics, timings, invites and
+  // members with it. The body repeats the church's name, so a stray request
+  // can't do it. The audit log outlives the church.
+  r.delete('/api/orgs/:orgId', auth(async ({ req, res, user, params }) => {
+    const m = await requireRole(store, user, params.orgId, 'org.delete');
+    const { name } = await readJson(req);
+    await store.tx(async (t) => {
+      await lockOrg(t, m.org_id);
+      const org = await t.get('SELECT name FROM orgs WHERE id = ?', [m.org_id]);
+      if (!org) throw notFound('Church not found');
+      if (name !== org.name) throw new HttpError(400, 'Type the church’s name exactly to delete it', 'confirm_name');
+      const count = async (sql) => Number((await t.get(sql, [m.org_id])).n);
+      const details = {
+        name: org.name,
+        members: await count('SELECT COUNT(*) AS n FROM org_members WHERE org_id = ?'),
+        setlists: await count('SELECT COUNT(*) AS n FROM setlists WHERE org_id = ?'),
+        songs: await count('SELECT COUNT(*) AS n FROM songs WHERE org_id = ?'),
+      };
+      await deleteOrg(t, m.org_id);
+      await audit(t, { orgId: m.org_id, userId: user.id, action: 'org.delete', targetType: 'org', targetId: m.org_id, details });
+    });
+    sendJson(res, 200, { ok: true });
+  }));
+
+  // What happened in the church, newest first, a page at a time (spec 5.6).
+  // Names come from the accounts as they are now; a deleted one has no name.
+  r.get('/api/orgs/:orgId/audit', auth(async ({ res, user, params, query }) => {
+    const m = await requireRole(store, user, params.orgId, 'org.audit');
+    const limit = query.get('limit') === null ? 30 : int(query.get('limit'), { name: 'limit', min: 1, max: 100 });
+    const before = /^(\d{1,16})\.([A-Za-z0-9_-]{1,64})$/.exec(query.get('before') ?? '');
+    if (query.get('before') && !before) throw bad('before is not valid');
+    const page = before ? ' AND (a.created_at < ? OR (a.created_at = ? AND a.id < ?))' : '';
+    const rows = await store.all(`SELECT a.id, a.user_id, a.action, a.target_type, a.target_id, a.details, a.created_at, u.display_name
+      FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
+      WHERE a.org_id = ?${page} ORDER BY a.created_at DESC, a.id DESC LIMIT ?`,
+    [m.org_id, ...(before ? [Number(before[1]), Number(before[1]), before[2]] : []), limit + 1]);
+    const shown = rows.slice(0, limit);
+    // People an entry is about (a member whose role changed, say).
+    const ids = [...new Set(shown.filter((x) => x.target_type === 'user' && /^\d{1,15}$/.test(x.target_id ?? '')).map((x) => Number(x.target_id)))];
+    const names = new Map(ids.length ? (await store.all(`SELECT id, display_name FROM users WHERE id IN (${inList(ids)})`, ids)).map((x) => [String(x.id), x.display_name]) : []);
+    const last = shown[shown.length - 1];
+    sendJson(res, 200, {
+      entries: shown.map((x) => ({
+        id: x.id, at: Number(x.created_at), action: x.action, who: x.display_name ?? null, is_me: x.user_id !== null && Number(x.user_id) === Number(user.id),
+        about: x.target_type === 'user' ? names.get(x.target_id) ?? null : null, details: parseJson(x.details, null),
+      })),
+      next: rows.length > limit ? `${Number(last.created_at)}.${last.id}` : null,
+    });
   }));
 
   // Numbered hymnals this church may project from (spec 5.8); empty until a
@@ -472,7 +528,7 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
           [randomId(), s.id, pos, x.kind, x.song_id, x.arrangement_id, x.source_id, x.usfm_ref, x.text, x.script]);
       }
       await audit(t, { orgId: m.org_id, userId: user.id, action: 'setlist.items.replace', targetType: 'setlist', targetId: s.id,
-        details: { before: Number(before), after: rows.length, kinds: rows.map((x) => x.kind) } });
+        details: { name: s.name, before: Number(before), after: rows.length, kinds: rows.map((x) => x.kind) } });
     });
     sendJson(res, 200, await setlistDto(m.org_id, params.id));
   }));
@@ -557,7 +613,7 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
         if (!fits) { await t.run('DELETE FROM lyric_timings WHERE id = ?', [row.id]); timingsRemoved++; }
       }
       await audit(t, { orgId: m.org_id, userId: user.id, action: 'song.lyrics.replace', targetType: 'song', targetId: song.id,
-        details: { language, before: before.map((x) => x.label), sections: sections.map((s) => s.label), arrangement, timings_removed: timingsRemoved } });
+        details: { title: song.title, language, before: before.map((x) => x.label), sections: sections.map((s) => s.label), arrangement, timings_removed: timingsRemoved } });
     });
     sendJson(res, 200, { song_id: song.id, language, sections, arrangement, timings_removed: timingsRemoved });
   }));

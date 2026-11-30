@@ -5,6 +5,7 @@
 // recent listening and Made For You has something to work from.
 import { randomId, seededId, mulberry32, hashSeed } from './util.js';
 import { inList } from './store.js';
+import { wipeOrgContent } from './org-wipe.js';
 import { HttpError } from './http.js';
 
 export const DEMO_USERNAME = 'demo';
@@ -189,19 +190,8 @@ export async function resetChurchDemo(store, { language = 'en', now = Date.now()
 
     // Wipe every row of the demo church: setlists and items, its songs and their
     // children, its lyrics, arrangements and timings, members and audit trail.
-    await t.run('DELETE FROM setlist_items WHERE setlist_id IN (SELECT id FROM setlists WHERE org_id = ?)', [org]);
-    await t.run('DELETE FROM setlists WHERE org_id = ?', [org]);
-    await t.run('DELETE FROM lyric_timings WHERE org_id = ? OR source_id IN (SELECT ss.id FROM song_sources ss JOIN songs s ON s.id = ss.song_id WHERE s.org_id = ?)', [org, org]);
-    for (const table of ['song_sections', 'song_arrangements']) {
-      await t.run(`DELETE FROM ${table} WHERE org_id = ? OR song_id IN (SELECT id FROM songs WHERE org_id = ?)`, [org, org]);
-    }
-    for (const table of ['song_sources', 'song_aliases', 'song_themes', 'song_scripture']) {
-      await t.run(`DELETE FROM ${table} WHERE song_id IN (SELECT id FROM songs WHERE org_id = ?)`, [org]);
-    }
-    await t.run("DELETE FROM search_index WHERE kind = 'song' AND ref_id IN (SELECT id FROM songs WHERE org_id = ?)", [org]);
-    await t.run('DELETE FROM songs WHERE org_id = ?', [org]);
+    await wipeOrgContent(t, org);
     await t.run('DELETE FROM audit_log WHERE org_id = ?', [org]);
-    await t.run('DELETE FROM org_invites WHERE org_id = ?', [org]);
     await t.run('DELETE FROM org_members WHERE org_id = ?', [org]);
     await t.run("INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES (?, ?, 'admin', ?)", [org, uid, now]);
     for (const [i, p] of DEMO_PLACEHOLDERS.entries()) {
