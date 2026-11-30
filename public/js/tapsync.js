@@ -10,12 +10,25 @@ import { t, sectionName } from './i18n.js';
 const SYNC_ROLES = ['admin', 'leader'];
 const NUDGE_MS = 100;
 let targets = null;
+let churches = null;
+
+/** The churches this user belongs to, with their role in each. Cached for a minute. */
+export function myChurches() {
+  if (churches && Date.now() - churches.at < 60_000) return churches.promise;
+  const entry = { at: Date.now(), promise: null };
+  entry.promise = api.get('/api/me/orgs').catch((err) => {
+    if (churches === entry) churches = null; // a failed lookup isn't kept: try again next time
+    throw err;
+  });
+  churches = entry;
+  return entry.promise;
+}
 
 /** Where this user may save timings: their churches as admin or leader, and "everyone" for catalog admins. Cached for a minute. */
 export function syncTargets() {
   if (targets && Date.now() - targets.at < 60_000) return targets.promise;
   const entry = { at: Date.now(), promise: null };
-  entry.promise = Promise.all([api.get('/api/me'), api.get('/api/me/orgs')])
+  entry.promise = Promise.all([api.get('/api/me'), myChurches()])
     .then(([me, orgs]) => [
       ...orgs.filter((o) => SYNC_ROLES.includes(o.role)).map((o) => ({ orgId: o.id, name: o.name })),
       ...(me.is_admin ? [{ orgId: null, name: t('syncEveryone') }] : []),
@@ -31,6 +44,7 @@ export function syncTargets() {
 /** Drop the cached targets (after a role changes, or the church demo's "Viewing as"). */
 export function forgetSyncTargets() {
   targets = null;
+  churches = null;
 }
 
 const fmtMs = (ms) => {

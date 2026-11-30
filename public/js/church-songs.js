@@ -8,6 +8,8 @@ import { SECTION_ORDER } from './lyrics-parse.js';
 import { num, plural, enc, orgUrl, openDialog, field, foldTitle, slideThumb, previewSlides, pasteLyrics, loadChurch, songHref, arrangementName } from './church-ui.js';
 import { openLyricsEditor } from './song-lyrics.js';
 import { parseHymnNumber } from './hymn-number.js';
+import { presentSong } from './present-song.js';
+import { getScript } from './hymnbook.js';
 
 const SHOWN = 100; // rows drawn at once; the search narrows the rest
 const byLabel = (a, b) => SECTION_ORDER.indexOf(a.label) - SECTION_ORDER.indexOf(b.label);
@@ -101,7 +103,12 @@ export async function churchSong(el, params, app) {
   const changed = () => { app.songDetails?.delete(song.id); app.lyrics = null; return app.refresh(); };
   const button = (label, onClick, cls = 'btn-ghost') => h('button', { type: 'button', class: `btn ${cls} btn-sm`, onclick: safely(onClick) }, label);
 
+  // Nepali words show in the script the reader picked in the hymnbook.
+  const present = (arrangement = null) => presentSong(org.id, song.id, { arrangement, script: lang === 'ne' ? getScript() : null });
+  const canPresent = org.permissions.includes('projection.run') && sections.length > 0;
+
   const actions = [];
+  if (canPresent) actions.push(h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: safely(() => present()) }, icon('play'), t('chPresent')));
   if (can && song.can_edit_song) actions.push(button(t('chEdit'), () => editDetails(song, url, changed)));
   if (can && song.can_edit_lyrics) {
     actions.push(button(t('chEditWords'), () => openLyricsEditor({
@@ -142,7 +149,7 @@ export async function churchSong(el, params, app) {
         h('div', {}, h('h1', { class: 'ch-name', lang: song.language }, song.title), h('p', { class: 'muted small' }, facts.join(' · ')), h('div', { class: 'ch-tags' }, tagsOf({ ...song, own_lyrics: song.sections.some((s) => s.own), own_order: song.arrangements.some((a) => a.own) }))),
         h('div', { class: 'ch-song-actions' }, actions))),
     h('section', { class: 'ch-card' }, h('div', { class: 'ch-card-head' }, h('div', {}, h('h2', {}, t('chWords')), locked)), words),
-    arrangementsCard({ org, song, sections, usual: usual.arr, can, url, changed }),
+    arrangementsCard({ song, sections, usual: usual.arr, can, url, changed, present: canPresent ? present : null }),
     slides.length ? h('section', { class: 'ch-card' },
       h('div', { class: 'ch-card-head' }, h('div', {}, h('h2', {}, t('chSlidesTitle'), ' ', h('span', { class: 'ch-count' }, num(slides.length))), h('p', { class: 'muted small' }, t('chSlidesUsual')))),
       h('div', { class: 'ch-thumbs', lang }, slides.map((s, i) => slideThumb(s, i + 1, { caption: sectionName(s.label) })))) : null));
@@ -168,8 +175,9 @@ async function editDetails(song, url, changed) {
 
 const orderText = (order) => order.map(sectionName).join(' · ');
 
-function arrangementsCard({ song, sections, usual, can, url, changed }) {
+function arrangementsCard({ song, sections, usual, can, url, changed, present }) {
   const rows = song.arrangements.map((a) => {
+    const play = present ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': `${t('chPresent')}: ${arrangementName(a)}`, title: t('chPresent'), onclick: safely(() => present(a.id)) }, icon('play')) : null;
     const actions = can && a.own ? [
       h('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'aria-label': `${t('chArrEdit')}: ${arrangementName(a)}`, onclick: () => editArrangement({ sections, arrangement: a, url, changed }) }, t('chArrEdit')),
       a.fixed ? null : h('button', { type: 'button', class: 'icon-btn ch-del', 'aria-label': `${t('chArrDelete')}: ${a.name}`, title: t('chArrDelete'), onclick: safely(async () => {
@@ -183,7 +191,7 @@ function arrangementsCard({ song, sections, usual, can, url, changed }) {
       h('span', { class: 'ch-row-main' },
         h('span', { class: 'ch-row-title' }, arrangementName(a), a.id === usual?.id ? h('span', { class: 'ch-pill' }, t('chArrUsual')) : null),
         h('span', { class: 'ch-arr-order' }, orderText(a.section_order))),
-      actions);
+      play, actions);
   });
   const add = can && sections.length ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => editArrangement({ sections, arrangement: null, start: usual?.section_order, url, changed }) }, icon('plus'), t('chArrNew')) : null;
   return h('section', { class: 'ch-card' },

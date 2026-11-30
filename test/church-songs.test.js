@@ -204,6 +204,33 @@ test('who may do it: leaders and admins of that church only', async () => {
   assert.deepEqual([d.title, d.arrangements.length], ['Guarded', 2]);
 });
 
+test('one song’s slides, without a setlist: for those who may run slides, with their church’s words', async () => {
+  const song = await makeSong('Presented');
+  const r = await operator.get(url(`/${song.id}/slides`));
+  assert.equal(r.status, 200, r.text);
+  const { item } = r.json;
+  assert.deepEqual([item.id, item.kind, item.title, item.source, item.slides.map((s) => s.label)], [song.id, 'song', 'Presented', null, ['V1', 'C', 'V2', 'C']]);
+  const arr = (await leader.post(url(`/${song.id}/arrangements`), { name: 'P', section_order: ['C'] })).json;
+  assert.deepEqual((await operator.get(url(`/${song.id}/slides?arrangement=${arr.id}`))).json.item.slides.map((s) => s.label), ['C']);
+  assert.equal((await operator.get(url(`/${song.id}/slides?arrangement=nope`))).json.item.slides.length, 4, 'an unknown one: the usual order');
+  for (const bad of ['arrangement=a%20b', 'source=%2F', 'script=klingon']) assert.equal((await operator.get(url(`/${song.id}/slides?${bad}`))).status, 400, bad);
+  // The church's own words for a hymn, and its recording.
+  await leader.putJson(url(`/${HYMN}/lyrics`), { text: 'Verse 1\nThe words we sing' });
+  const ours = (await operator.get(url(`/${HYMN}/slides`))).json.item;
+  assert.deepEqual([ours.slides.map((s) => s.lines), ours.source.type], [[['The words we sing']], 'track']);
+  assert.notDeepEqual((await outsider.get(url(`/${HYMN}/slides`, orgB))).json.item.slides.map((s) => s.lines), ours.slides.map((s) => s.lines));
+  await leader.del(url(`/${HYMN}/lyrics`));
+  // Nepali words in the script asked for.
+  const ne = (await leader.post(url(), { title: 'नेपाली', text: 'पद १\nप्रभु येशू', language: 'ne' })).json;
+  const both = (await operator.get(url(`/${ne.id}/slides?script=both`))).json.item;
+  assert.ok(both.slides[0].roman?.[0] && both.titleRoman);
+  // Roles and churches.
+  assert.equal((await member.get(url(`/${song.id}/slides`))).status, 403);
+  assert.equal((await outsider.get(url(`/${song.id}/slides`))).status, 404);
+  assert.equal((await outsider.get(url(`/${song.id}/slides`, orgB))).status, 404);
+  assert.equal((await operator.get(url('/no-such-song/slides'))).status, 404);
+});
+
 const hymnal = (extra = {}) => ({ id: 'cs-hymnal', name: 'Test Hymnal', language: 'ne', permission: 'Test permission', credit: 'Test credit', hymns: [{ number: 1, title: 'पहिलो', lyrics: 'पद १\nपहिलो लाइन\n\nपद २\nदोस्रो लाइन' }], ...extra });
 
 test('a hymnal’s words stay the hymnal’s: no edits to a church’s own hymnal, nor to a no-derivatives one', async () => {

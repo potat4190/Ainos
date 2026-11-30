@@ -16,10 +16,10 @@ import { toSlides } from './slides.js';
 import { SECTION_LABEL } from './songs.js';
 import { requireRole, lockOrg } from './orgs.js';
 import { SONG_LANGUAGES } from './languages.js';
-import { orgHymnal, hymnNumbers } from './hymnals.js';
+import { orgHymnal, hymnNumbers, slideHymns } from './hymnals.js';
 import { SECTION_ORDER } from '../public/js/lyrics-parse.js';
-import { inScript } from '../public/js/translit.js';
-import { LIMITS, bad, notFound, idParam, splitLines, parseJson, checkedLyrics } from './church-common.js';
+import { inScript, SCRIPTS } from '../public/js/translit.js';
+import { LIMITS, bad, notFound, idParam, optionalId, splitLines, parseJson, checkedLyrics } from './church-common.js';
 
 /** The arrangement a church's own lyrics come with: replaced with them, never renamed or deleted by itself. */
 const DEFAULT = 'Default';
@@ -199,6 +199,18 @@ export function register({ r, store, auth, catalog }) {
   r.get('/api/orgs/:orgId/songs/:songId', auth(async ({ res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'org.view');
     sendJson(res, 200, await songDto(m.org_id, params.songId));
+  }));
+
+  // One song's slides, to present it without a setlist (spec 6.2). An
+  // arrangement or recording the church can't use falls back to the usual one.
+  r.get('/api/orgs/:orgId/songs/:songId/slides', auth(async ({ res, user, params, query }) => {
+    const m = await requireRole(store, user, params.orgId, 'projection.run');
+    const song = await songRow(store, m.org_id, params.songId);
+    const item = {
+      song_id: song.id, arrangement_id: optionalId(query.get('arrangement'), 'arrangement'), source_id: optionalId(query.get('source'), 'source'),
+      script: query.get('script') ? oneOf(query.get('script'), SCRIPTS, { name: 'script' }) : null,
+    };
+    sendJson(res, 200, { item: { id: song.id, kind: 'song', ...(await songSlides(store, m.org_id, item, await slideHymns(store, m.org))) } });
   }));
 
   r.post('/api/orgs/:orgId/songs', auth(async ({ req, res, user, params }) => {

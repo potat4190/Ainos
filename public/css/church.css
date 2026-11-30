@@ -24,6 +24,7 @@
 .ch-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .ch-card-head h2 { font-size: 20px; font-weight: 800; }
 .ch-card-head p { margin: 4px 0 0; }
+.ch-card-head > .btn, .ch-card-head > a.btn { flex: none; white-space: nowrap; }
 .ch-count { display: inline-block; min-width: 24px; padding: 1px 8px; border-radius: 999px; background: var(--panel-3); color: var(--text-2); font-size: 12px; font-weight: 700; vertical-align: middle; text-align: center; }
 .ch-count:empty { display: none; }
 
@@ -70,7 +71,7 @@
   box-shadow: 0 0 0 1px rgb(255 255 255 / .08); transition: box-shadow .15s;
 }
 .ch-slide.hl .ch-screen { box-shadow: 0 0 0 2px var(--accent); }
-.ch-screen .st-lines { font-weight: 600; line-height: 1.25; max-height: 100%; overflow: hidden; }
+.ch-screen .st-lines { font-weight: 600; line-height: 1.25; max-height: 100%; overflow: hidden; padding-block: .15em; }
 .ch-screen.fs-xl .st-title { font-size: 9cqw; font-weight: 800; line-height: 1.1; }
 .ch-screen .st-sub { font-size: 4.2cqw; color: rgb(255 255 255 / .6); }
 .ch-screen.fs-l .st-lines { font-size: 6.4cqw; }

@@ -223,6 +223,7 @@ export default {
     chRecording: 'Recording',
     chRecordingUsual: 'Usual recording',
     chRecordingHelp: 'Played, and followed by the slides, when presenting with the recording.',
+    prSongFor: 'With {name}’s words and order',
     chItemOptions: 'Arrangement and recording',
     errHymnalSong: 'These words come from a hymnal and can’t be changed here.',
     errNameTaken: 'That name is already used for this song.',

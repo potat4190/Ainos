@@ -37,6 +37,7 @@ dialog.pr-dlg { width: min(94vw, 660px); max-height: 92vh; overflow-y: auto; }
   position: absolute; left: 50%; top: 50%; translate: -50% -50%; overflow: hidden;
   width: var(--stage-w, 90%); font-size: var(--slide-size, 32px);
   text-align: center; line-height: 1.22; font-weight: 600; letter-spacing: -.005em;
+  padding-block: .2em; /* room for the first line's marks and the last line's descenders, which overflow would cut */
 }
 .stage.has-foot .stage-text { top: 45%; }
 .stage-line { white-space: nowrap; }

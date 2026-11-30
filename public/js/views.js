@@ -2,6 +2,7 @@ import { api, rememberTracks, youtubeTrack } from './api.js';
 import { syncButton } from './tapsync.js';
 import { nameAndPassword, sessionsAndDeletion } from './account.js';
 import { lyricsButton } from './song-lyrics.js';
+import { presentButton } from './present-song.js';
 import { SECTION_ORDER } from './lyrics-parse.js';
 import { h, icon, clear, img, mosaic, likedArt, fmtTime, fmtDuration, fmtNumber, fmtBytes, timeAgo, toast, showMenu, promptDialog, safely } from './ui.js';
 import { renderMarkdown } from './markdown.js';
@@ -442,6 +443,12 @@ export async function song(el, { id }, app) {
   const lyricsHost = h('div', { class: 'song-lyrics-edit' });
   lyricsButton({ song: s, detail: s, onSaved: () => { app.songDetails?.delete(s.id); app.lyrics = null; app.route(); } }, lyricsHost);
   el.append(lyricsHost);
+  // And anyone who runs slides in a church can present it (a church's own words, only in that church).
+  if (s.sections.length) {
+    const presentHost = h('div', { class: 'song-lyrics-edit' });
+    presentButton({ songId: s.id, orgIds: s.sections.some((x) => !x.org_id) ? null : s.sections.map((x) => x.org_id) }, presentHost);
+    el.append(presentHost);
+  }
   el.append(scriptureCard(s.id));
 }
 
