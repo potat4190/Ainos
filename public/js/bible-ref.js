@@ -69,6 +69,24 @@ export function parseReference(text) {
   return `${code}.${chapter}${from !== undefined ? `.${from}` : ''}${to !== undefined ? `-${to}` : ''}`;
 }
 
+const SECTION_LINE = /^(V[1-9]|PC|C2?|B|T|I|E)\s*:\s*(.+)$/i;
+
+/**
+ * A song's Scripture as an admin writes it, one passage a line: "Psalm 23", or
+ * "V2: Romans 12:1" for one section. → { references: [{ usfm, section_label }], bad: lines that can't be read }
+ */
+export function parseSongReferences(text) {
+  const references = [];
+  const bad = [];
+  for (const line of String(text ?? '').split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const m = SECTION_LINE.exec(line);
+    const usfm = parseReference(m ? m[2] : line);
+    if (usfm) references.push({ usfm, section_label: m ? m[1].toUpperCase() : null });
+    else bad.push(line);
+  }
+  return { references, bad };
+}
+
 /** "PHP.4.6-7" → "Philippians 4:6-7". */
 export function referenceName(usfm) {
   const [book, chapter, verses] = usfm.split('.');

@@ -3,6 +3,7 @@ import { syncButton } from './tapsync.js';
 import { nameAndPassword, sessionsAndDeletion } from './account.js';
 import { lyricsButton } from './song-lyrics.js';
 import { presentButton } from './present-song.js';
+import { catalogAdminCard, catalogAdminRows } from './catalog-admin.js';
 import { SECTION_ORDER } from './lyrics-parse.js';
 import { h, icon, clear, img, mosaic, likedArt, fmtTime, fmtDuration, fmtNumber, fmtBytes, timeAgo, toast, showMenu, promptDialog, safely } from './ui.js';
 import { renderMarkdown } from './markdown.js';
@@ -435,7 +436,7 @@ export async function song(el, { id }, app) {
   const s = await api.get(`/api/songs/${encodeURIComponent(id)}`);
   const cover = s.tracks[0]?.album.cover;
   el.append(pageHead({
-    art: cover ? img(cover) : h('div', { class: 'art' }), kind: t('songLabel'), title: s.title, color: s.tracks[0]?.album.color,
+    art: cover ? img(cover) : h('div', { class: 'art art-empty' }, icon('lyrics')), kind: t('songLabel'), title: s.title, color: s.tracks[0]?.album.color,
     facts: facts(h('b', {}, s.artist), s.public_domain ? t('publicDomainSong') : null),
   }));
   if (s.tracks.length) {
@@ -458,6 +459,8 @@ export async function song(el, { id }, app) {
     el.append(presentHost);
   }
   el.append(scriptureCard(s.id));
+  const admin = catalogAdminCard(app, { song: s, videos, onChange: () => { app.songDetails?.delete(s.id); app.scriptureCards?.delete(s.id); app.route(); } });
+  if (admin) el.append(admin);
 }
 
 // ------------------------------------------------------------- songs and their sources (Phase 3)
@@ -982,7 +985,7 @@ export async function settings(el, _p, app) {
 
   el.append(h('h2', { class: 'section', style: { 'font-size': '18px', 'margin-bottom': '10px' } }, t('accountSection')));
   el.append(row(`${me.display_name} (@${me.username})`, t('planDescription'), h('span', { class: 'chip active' }, t('planBadge'))));
-  if (!me.is_demo) el.append(...nameAndPassword(app).map((x) => row(x.title, x.desc, x.control)));
+  if (!me.is_demo) el.append(...[...nameAndPassword(app), ...catalogAdminRows(app)].map((x) => row(x.title, x.desc, x.control)));
 
   const langOptions = SONG_LANGUAGES.map((l) => [l.code, l.code === 'en' ? l.label : `${l.native} (${l.label})`]);
   el.append(row(t('languageSettingTitle'), t('languageSettingDesc'), select(getSongLang(), langOptions, (v) => app.changeLanguage(v))));

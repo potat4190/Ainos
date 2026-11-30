@@ -207,6 +207,8 @@ button.link { background: none; border: 0; padding: 0; font: inherit; cursor: po
 /* ---------- page header (album/playlist/artist) ---------- */
 .page-head { display: flex; align-items: flex-end; gap: 24px; padding: 64px 20px 24px; margin: -66px -20px 0; background: linear-gradient(180deg, var(--hero, #333) 0%, color-mix(in srgb, var(--hero, #333) 40%, var(--panel)) 100%); }
 .page-head .art { width: 220px; height: 220px; border-radius: 6px; box-shadow: 0 12px 40px rgb(0 0 0 / .55); flex: none; }
+.page-head .art-empty { display: grid; place-items: center; color: var(--muted); }
+.page-head .art-empty .icon { width: 72px; height: 72px; }
 .page-head .art.round { border-radius: 50%; }
 .page-head .kind { font-size: 12.5px; font-weight: 700; }
 .page-head h1 { font-size: clamp(32px, 6vw, 76px); line-height: 1.02; font-weight: 900; margin: 6px 0 12px; letter-spacing: -.035em; overflow-wrap: anywhere; }
@@ -486,6 +488,12 @@ dialog h2 { margin-bottom: 16px; }
 .song-result-ic { display: grid; place-items: center; width: 44px; height: 44px; flex: none; border-radius: 6px; background: var(--panel-3); color: var(--muted); }
 .song-result-ic .icon { width: 20px; height: 20px; }
 .song-result-plain { align-items: center; }
+.catalog-admin { margin-top: 16px; }
+.catalog-admin-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.catalog-admin-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.catalog-admin-list .btn { flex: none; }
+.catalog-admin-name { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.catalog-admin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .theme-chips { margin-bottom: 8px; }
 .theme-hint { margin: 0; }
 .song-match { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
@@ -566,7 +574,8 @@ dialog h2 { margin-bottom: 16px; }
 .hb-entry-roman { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hb-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; margin: 12px 0 8px; }
 .hb-tools .chips { margin: 0; }
-.hb-listen-box { display: flex; align-items: center; gap: 10px; }
+.hb-listen-box { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.hb-listen-box .btn { white-space: nowrap; }
 .hb-words { max-width: 720px; padding: 8px 0 16px; }
 .hb-section { margin: 0 0 22px; }
 .hb-section-label { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); margin: 0 0 6px; }

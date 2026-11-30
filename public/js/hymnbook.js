@@ -6,12 +6,13 @@
 //
 // Routes: #/hymnbook (the one book, or a list), #/hymnbook/<id> (its index),
 // #/hymnbook/<id>/<number> (one hymn).
-import { h, icon, clear } from './ui.js';
+import { h, icon, clear, safely } from './ui.js';
 import { api } from './api.js';
 import { t, sectionName } from './i18n.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { romanize, hasDevanagari, SCRIPTS } from './translit.js';
 import { presentButton } from './present-song.js';
+import { addVideo } from './catalog-admin.js';
 
 const enc = encodeURIComponent;
 const SCRIPT_KEY = 'ainos.hymnScript';
@@ -168,6 +169,8 @@ async function hymn(el, hymnalId, number, app) {
     ? h('button', { type: 'button', class: 'btn btn-primary hb-listen', onclick: () => app.playYouTube({ id: d.song.id, name: d.song.title, artist: { name: d.song.artist || d.hymnal.name }, language: d.song.language, sources: [video] }, video) },
       icon('play'), t('hbListen'))
     : h('button', { type: 'button', class: 'btn btn-ghost hb-listen', disabled: true, 'aria-describedby': 'hb-listen-note' }, icon('play'), t('hbListen'));
+  // A catalog admin gives a hymn its recording from its own page.
+  const addListen = !app.me?.is_admin || video ? null : h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: safely(async () => { if (await addVideo(d.song)) app.route(); }) }, icon('plus'), t('caAddVideo'));
   const listenNote = video ? null : h('span', { class: 'dim small', id: 'hb-listen-note' }, t('hbListenSoon'));
 
   // For people who run slides in a church: this hymn, in the script shown here.
@@ -210,7 +213,7 @@ async function hymn(el, hymnalId, number, app) {
       h('div', { class: 'hb-kind' }, h('a', { href: base }, icon('book'), d.hymnal.name), h('span', { class: 'ch-dot' }, '·'), t('hbHymnNumber', { n: d.number })),
       h('div', { class: 'hb-title-row' }, nav(d.prev, 'hbPrev', 'chevron-left'), h('div', { class: 'hb-title-box' }, titleEl, titleSub), nav(d.next, 'hbNext', 'chevron-right')),
       d.song.artist ? h('div', { class: 'dim small', lang: d.hymnal.language }, d.song.artist) : null),
-    h('div', { class: 'hb-tools' }, switchHost, h('div', { class: 'hb-listen-box' }, listen, presentHost, listenNote)),
+    h('div', { class: 'hb-tools' }, switchHost, h('div', { class: 'hb-listen-box' }, listen, addListen, presentHost, listenNote)),
     words,
     h('footer', { class: 'hb-foot' }, romanNote, creditLine(d.hymnal.credit)),
     h('p', {}, h('a', { class: 'btn btn-ghost btn-sm', href: base }, t('hbBack'))));

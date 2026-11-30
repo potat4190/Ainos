@@ -10,7 +10,7 @@ import { fold, searchText } from '../server/util.js';
 import { queryThemes, lyricMatch, sectionText } from '../server/search.js';
 import { THEMES, THEME_WORDS } from '../server/songs.js';
 import { USFM_BOOKS } from '../server/validate.js';
-import { parseReference, bookCode, referenceName, overlaps, BOOK_NAMES } from '../public/js/bible-ref.js';
+import { parseReference, parseSongReferences, bookCode, referenceName, overlaps, BOOK_NAMES } from '../public/js/bible-ref.js';
 import { STRINGS } from '../public/js/i18n.js';
 import { HYMN_IDS } from '../scripts/generate.js';
 import { HYMNS } from '../scripts/hymns.js';
@@ -75,6 +75,14 @@ test('Bible references are read as people write them, in English and Nepali', ()
   }
   assert.ok(overlaps('PSA.23', 'PSA.23.1') && overlaps('PSA.23.1-3', 'PSA.23.3-5'));
   assert.ok(!overlaps('PSA.2', 'PSA.23') && !overlaps('PSA.23.1', 'PSA.23.2') && !overlaps('PSA.23', 'ISA.23'));
+});
+
+test('a song’s Scripture as an admin writes it: one passage a line, a section before a colon', () => {
+  assert.deepEqual(parseSongReferences('Psalm 23\n\n v2: Romans 12:1-2 \nC:PHP.4.6\n'), {
+    references: [{ usfm: 'PSA.23', section_label: null }, { usfm: 'ROM.12.1-2', section_label: 'V2' }, { usfm: 'PHP.4.6', section_label: 'C' }], bad: [],
+  });
+  assert.deepEqual(parseSongReferences('grace\nX1: Psalm 2\nPsalm 1'), { references: [{ usfm: 'PSA.1', section_label: null }], bad: ['grace', 'X1: Psalm 2'] });
+  assert.deepEqual(parseSongReferences(null), { references: [], bad: [] });
 });
 
 test('themes are found by name, by other words for them, and as they are typed', () => {

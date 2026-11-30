@@ -1,0 +1,28 @@
+// The catalog admins' tools (public/js/catalog-admin.js).
+export default {
+  en: {
+    errYoutubeUnavailable: 'YouTube isn’t set up on this server, or can’t be reached right now.',
+    errNotAdmin: 'Only catalog admins can do this.',
+    caTitle: 'Catalog tools',
+    caDesc: 'Only catalog admins see this. Changes reach every listener.',
+    caAddVideo: 'Add a YouTube video',
+    caAddVideoFor: 'It becomes a way to play “{title}”. A video another song has moves here.',
+    caAdd: 'Add',
+    caLink: 'YouTube link',
+    caLinkHelp: 'A youtube.com or youtu.be link. Only the video’s id is read from it.',
+    caAdded: 'Video added',
+    caExists: 'That video is already here',
+    caMoved: 'Video moved here from another song',
+    caRestored: 'Video brought back',
+    caHide: 'Take out',
+    caHideAsk: 'Take “{title}” out of Ainos? Searches won’t add it again; adding its link brings it back.',
+    caHidden: 'Video taken out',
+    caAddSong: 'Add a song from YouTube',
+    caAddSongDesc: 'Its title and artist come from the video. A song Ainos already has gets the video instead.',
+    caLanguage: 'Language, if the video doesn’t say',
+    caScripture: 'Edit Scripture',
+    caScriptureDesc: 'The passages “{title}” draws on, one a line. Start a line with a section (V1:, C:) when it is about that section only.',
+    caScriptureSaved: 'Scripture saved',
+    caBadReference: 'Can’t read “{line}”. Write it like Psalm 23, or V2: Romans 12:1-2.',
+  },
+};
