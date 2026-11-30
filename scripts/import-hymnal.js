@@ -14,11 +14,8 @@
 // With DATABASE_URL set it writes to that Postgres database (the owner's call
 // for production); otherwise to the local SQLite database in AINOS_DATA or data/.
 import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { checkHymnal, importHymnal, removeHymnal, HymnalFileError } from '../server/hymnal-import.js';
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { openStore } from './open-store.js';
 
 function args(argv) {
   const out = { file: null, org: null, check: false, remove: null };
@@ -31,19 +28,6 @@ function args(argv) {
     else out.file = a;
   }
   return out;
-}
-
-async function openStore() {
-  if (process.env.DATABASE_URL) {
-    const { postgresStore } = await import('../server/store.js');
-    console.log(`Writing to the Postgres database at ${new URL(process.env.DATABASE_URL).host}.`);
-    return postgresStore(process.env.DATABASE_URL, { max: 1 });
-  }
-  const file = path.join(process.env.AINOS_DATA || path.join(ROOT, 'data'), 'ainos.db');
-  if (!fs.existsSync(file)) throw new Error(`No database at ${file}: run npm start once first, or set AINOS_DATA`);
-  const { sqliteStore } = await import('../server/store.js');
-  console.log(`Writing to the SQLite database at ${file}.`);
-  return sqliteStore(file);
 }
 
 async function main() {

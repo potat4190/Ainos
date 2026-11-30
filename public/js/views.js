@@ -464,11 +464,6 @@ export async function song(el, { id }, app) {
 
 const KIND_KEYS = { official: 'kindOfficial', lyric: 'kindLyric', live: 'kindLive', backing: 'kindBacking' };
 
-/**
- * One song from search (spec 3.3) with each way to play it: Ainos recordings,
- * and official YouTube videos shown with YouTube's own title and thumbnail,
- * unmodified. The song record (title, artist) is Ainos's.
- */
 /** Why a song was found, when it isn't its title: a line of its words, its Scripture, its theme. */
 function matchLine(match) {
   if (!match) return null;
@@ -477,9 +472,11 @@ function matchLine(match) {
     match.kind === 'scripture' ? t('matchScripture', { ref: match.text }) : t('matchTheme', { theme: t(`theme_${match.text}`) }));
 }
 
+const hymnHref = (x) => `#/hymnbook/${encodeURIComponent(x.id)}/${x.number}`;
+
 /** A song to read or sing that has no recording here: a hymn, or one of the user's churches' songs. */
 function songbookResult(sg) {
-  const href = sg.hymnal ? `#/hymnbook/${encodeURIComponent(sg.hymnal.id)}/${sg.hymnal.number}`
+  const href = sg.hymnal ? hymnHref(sg.hymnal)
     : sg.org ? `#/church-song/${encodeURIComponent(sg.id)}?org=${encodeURIComponent(sg.org.id)}` : `#/song/${encodeURIComponent(sg.id)}`;
   const where = [sg.artist.name, sg.hymnal ? `${sg.hymnal.name} ${sg.hymnal.number}` : sg.org?.name].filter(Boolean).join(' · ');
   return h('div', { class: 'song-result song-result-plain', role: 'listitem' }, h('div', { class: 'song-result-ic' }, icon(sg.hymnal ? 'book' : 'lyrics')),
@@ -489,6 +486,11 @@ function songbookResult(sg) {
       matchLine(sg.match)));
 }
 
+/**
+ * One song from search (spec 3.3) with each way to play it: Ainos recordings,
+ * and official YouTube videos shown with YouTube's own title and thumbnail,
+ * unmodified. The song record (title, artist) is Ainos's.
+ */
 function songResult(app, sg) {
   const video = sg.sources.find((x) => x.source === 'youtube');
   const native = sg.sources.find((x) => x.source === 'ainos');
@@ -513,7 +515,7 @@ function songResult(app, sg) {
   return h('div', { class: 'song-result', role: 'listitem' }, art,
     h('div', { class: 'song-result-main' },
       h('div', { class: 'song-result-name' }, h('a', { href: `#/song/${sg.id}` }, sg.name)),
-      h('div', { class: 'dim small' }, sg.artist.name),
+      h('div', { class: 'dim small' }, sg.artist.name, sg.hymnal ? [sg.artist.name ? ' · ' : null, h('a', { href: hymnHref(sg.hymnal) }, `${sg.hymnal.name} ${sg.hymnal.number}`)] : null),
       matchLine(sg.match),
       h('div', { class: 'song-sources' }, buttons)));
 }

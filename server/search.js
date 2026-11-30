@@ -149,7 +149,8 @@ export function createSearch({ store, catalog }) {
   /**
    * The catalog's search results, plus:
    *   songs.items   songs found another way follow the ones found by title, each with
-   *                 match: { kind: 'lyrics' | 'scripture' | 'theme', text }
+   *                 match: { kind: 'lyrics' | 'scripture' | 'theme', text }, and a hymn with a
+   *                 recording with hymnal: { id, name, number }
    *   songbook      { items } songs to read and sing that have no recording here:
    *                 hymns and the user's churches' songs, each with hymnal: { id, name, number }
    *                 and org: { id, name } (both may be null) and the same match (null: by title or number)
@@ -189,7 +190,7 @@ export function createSearch({ store, catalog }) {
       // A hymn of hymnals the user may not open stays hidden, as it is in the hymnbook.
       if (!s || (place && !place.open.length)) continue;
       if (s.org_id === null && sources.get(s.id)?.length) {
-        if (songs.length < MAX_SONGS) songs.push({ ...catalog.songSummary(s, sources.get(s.id)), ...(f.match && { match: f.match }) });
+        if (songs.length < MAX_SONGS) songs.push({ ...catalog.songSummary(s, sources.get(s.id)), ...(f.match && { match: f.match }), ...(place && { hymnal: place.open[0] }) });
       } else if (songbook.length < MAX_SONGBOOK) {
         songbook.push({ id: s.id, name: s.title, artist: { name: s.artist }, language: s.language, match: f.match, hymnal: place?.open[0] ?? null, org_id: s.org_id ?? f.org_id ?? null });
       }

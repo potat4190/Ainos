@@ -20,6 +20,11 @@ import { importVideo, hideVideo } from '../server/youtube-import.js';
 import { thumbnailUrl } from '../server/youtube.js';
 import { deleteAccount } from '../server/account-routes.js';
 import { importHymnal, removeHymnal, hymnSongId } from '../server/hymnal-import.js';
+import { parseHymnLinks, linkHymns } from '../server/hymn-links.js';
+import { Catalog } from '../server/catalog.js';
+import { createSearch, sectionText } from '../server/search.js';
+import { deleteOrg } from '../server/org-wipe.js';
+import { referenceName } from '../public/js/bible-ref.js';
 
 const PGlite = await import('@electric-sql/pglite').then((m) => m.PGlite, () => null);
 const SKIP = !PGlite && 'needs npm install (@electric-sql/pglite, a dev dependency)';
@@ -522,6 +527,56 @@ test('deleting an account on Postgres, as the app role: the person’s rows go, 
   assert.deepEqual(await rows(pg, "SELECT name, created_by FROM setlists WHERE id = 's1'"), [{ name: 'Harvest', created_by: null }]);
   assert.equal(Number((await rows(pg, "SELECT created_by FROM orgs WHERE id = 'o1'"))[0].created_by), 0);
   assert.deepEqual(await rows(pg, "SELECT user_id, target_id FROM audit_log WHERE id = 'a1'"), [{ user_id: null, target_id: null }]);
+  await pg.connectTo('owner');
+});
+
+test('search by words, Scripture, theme and hymn number, and deleting a church, on Postgres as the app role', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  const catalog = new Catalog(store);
+  const { search } = createSearch({ store, catalog });
+  const uid = Number((await rows(pg, "INSERT INTO users (username, display_name, created_at) VALUES ('phoebe', 'Phoebe', 0) RETURNING id"))[0].id);
+  const stranger = { id: uid + 1 };
+  const user = { id: uid };
+  await pg.db.query("INSERT INTO orgs (id, name, default_language, created_by, created_at) VALUES ('o2', 'Cenchreae', 'en', $1, 0)", [uid]);
+  await pg.db.query("INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES ('o2', $1, 'admin', 0)", [uid]);
+  await pg.db.query("INSERT INTO songs (id, title, artist, language, public_domain, org_id, created_by, created_at, updated_at) VALUES ('own1', 'Zebulun Rising', 'Choir', 'en', 0, 'o2', $1, 0, 0)", [uid]);
+  await pg.db.query("INSERT INTO song_sections (id, song_id, language, label, lines, folded, org_id) VALUES ('sec1', 'own1', 'en', 'V1', 'By quiet zephyr rivers', $1, 'o2')", [sectionText(['By quiet zephyr rivers'])]);
+  await pg.db.query("INSERT INTO song_arrangements (id, song_id, org_id, name, section_order) VALUES ('arr1', 'own1', 'o2', 'Default', '[\"V1\"]')");
+  const file = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'hymnal-sample.json'), 'utf8'));
+  await importHymnal(store, file, { now: 1 });
+
+  const grace = HYMNS.find((h) => h.slug === 'amazing-grace');
+  const item = (r, id) => [...r.songs.items, ...r.songbook.items].find((s) => s.id === id);
+  assert.equal(item(await search('saved a wretch', user), HYMN_IDS.song(grace.slug)).match.kind, 'lyrics');
+  const withRef = HYMNS.find((h) => h.scripture?.length);
+  assert.equal(item(await search(referenceName(withRef.scripture[0]), user), HYMN_IDS.song(withRef.slug)).match.kind, 'scripture');
+  assert.ok((await search(grace.themes[0], user)).songs.items.some((s) => s.match?.kind === 'theme' || s.match?.kind === 'lyrics'));
+  assert.ok((await catalog.themes()).find((x) => x.theme === grace.themes[0]).songs > 0);
+  for (const q of ['zebulun', 'quiet zephyr']) {
+    assert.deepEqual(item(await search(q, user), 'own1').org, { id: 'o2', name: 'Cenchreae' }, q);
+    assert.equal(item(await search(q, stranger), 'own1'), undefined, q);
+  }
+  const first = hymnSongId('sample-hymnal', 1);
+  assert.equal((await search('hymn 1', user)).songbook.items[0].id, first);
+  assert.deepEqual((await search('hymn 1', stranger)).songbook.items[0].hymnal, { id: 'sample-hymnal', name: file.name, number: 1 });
+
+  // Linking a hymn's video, then it is a song with a recording.
+  const link = { videoId: 'pgvid000009', title: 'Bhajan', channelId: 'UCx', channelTitle: 'C', thumbnail: thumbnailUrl('pgvid000009'), durationMs: 1000, embeddable: true, public: true, live: false };
+  const linked = await linkHymns({ store, youtube: { videoDetails: async () => ({ ok: true, videos: [link] }) } }, 'sample-hymnal', parseHymnLinks('1, pgvid000009').links);
+  assert.deepEqual(linked.results.map((r) => r.status), ['added']);
+  const played = (await search('hymn 1', user)).songs.items.find((s) => s.id === first);
+  assert.equal(played.sources[0].youtube.videoId, 'pgvid000009');
+  assert.equal(played.hymnal.number, 1, 'still known by its number');
+
+  await store.tx((t) => deleteOrg(t, 'o2'));
+  for (const [table, where] of [['orgs', "id = 'o2'"], ['org_members', "org_id = 'o2'"], ['songs', "id = 'own1'"], ['song_sections', "song_id = 'own1'"], ['song_arrangements', "song_id = 'own1'"]]) {
+    assert.equal(await count(pg, `SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`), 0, table);
+  }
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM songs WHERE id = $1', [HYMN_IDS.song(grace.slug)]), 1, 'shared songs stay');
+  assert.deepEqual((await search('quiet zephyr', user)).songbook.items, []);
   await pg.connectTo('owner');
 });
 
