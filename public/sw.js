@@ -4,14 +4,14 @@
 // browser equivalent. Audio is cached as whole files and range requests from
 // the <audio> element are answered by slicing the cached blob.
 
-const SHELL = 'ainos-shell-v11';
+const SHELL = 'ainos-shell-v12';
 const OFFLINE = 'ainos-offline';
 const LRU = 'ainos-lru';
 const LRU_LIMIT = 60 * 1024 * 1024; // 60 MB
 const META = '/__lru-meta__';
-const SHELL_FILES = ['/', '/css/app.css', '/js/app.js', '/js/api.js', '/js/i18n.js', '/js/ui.js', '/js/player.js', '/js/crossfade.js', '/js/connect.js', '/js/views.js', '/js/tapsync.js', '/js/song-lyrics.js', '/js/markdown.js', '/js/hymn-number.js', '/js/hymnbook.js', '/js/translit.js',
+const SHELL_FILES = ['/', '/css/app.css', '/js/app.js', '/js/api.js', '/js/i18n.js', '/js/ui.js', '/js/player.js', '/js/crossfade.js', '/js/connect.js', '/js/views.js', '/js/tapsync.js', '/js/song-lyrics.js', '/js/markdown.js', '/js/hymn-number.js', '/js/hymnbook.js', '/js/translit.js', '/js/account.js',
   '/css/church.css', '/css/present.css', '/js/church.js', '/js/lyrics-parse.js', '/js/present/present.js', '/js/present/stage.js', '/js/present/audience.js', '/present.html', '/js/youtube.js',
-  '/js/strings/listener.js', '/js/strings/church.js', '/js/strings/present.js', '/js/strings/hymnbook.js', '/img/icon.svg', '/manifest.webmanifest'];
+  '/js/strings/listener.js', '/js/strings/church.js', '/js/strings/present.js', '/js/strings/hymnbook.js', '/js/strings/account.js', '/img/icon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(SHELL_FILES)).then(() => self.skipWaiting()));

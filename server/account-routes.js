@@ -1,0 +1,103 @@
+// Account routes (spec 5.5, S20): display name, password, log out everywhere,
+// delete the account. None of them for the shared demo accounts.
+// Registered by createApp (server/app.js) with the shared context.
+import { HttpError, sendJson, readJson } from './http.js';
+import { hashPassword, verifyPassword, validateCredentials, createSession, sessionCookie, clearCookie, rateLimit } from './auth.js';
+import { noDemo } from './demo.js';
+import { isAdmin } from './admin.js';
+import { audit } from './audit.js';
+import { str } from './validate.js';
+import { inList } from './store.js';
+import { lockOrg, keepAnAdmin } from './orgs.js';
+
+export function register(ctx) {
+  const { r, store, auth, adminIds, isSecure, trustProxy, hub } = ctx;
+  const secureOf = (req) => ({ secure: isSecure(req, { trustProxy }) });
+
+  /**
+   * 403 unless `password` is the user's own. A stolen session can't be used to
+   * guess it: 5 tries a minute and 30 a day per account, shared by every route
+   * that asks. 403, not 401: the session is fine, and a 401 signs the app out.
+   */
+  async function confirmPassword(user, password) {
+    await rateLimit(store, `user:${user.id}:password`, { limit: 5, windowSec: 60, message: 'Too many password tries, wait a minute' });
+    await rateLimit(store, `user:${user.id}:password`, { limit: 30, windowSec: 86_400, message: 'Too many password tries today, try again tomorrow' });
+    const row = await store.get('SELECT password_hash FROM users WHERE id = ?', [user.id]);
+    if (typeof password !== 'string' || password.length > 200 || !row || !(await verifyPassword(password, row.password_hash))) {
+      throw new HttpError(403, 'That isn’t your password', 'wrong_password');
+    }
+  }
+
+  r.patch('/api/me', auth(noDemo(async ({ req, res, user }) => {
+    const name = str((await readJson(req)).display_name, { name: 'display_name', min: 1, max: 40 });
+    await store.run('UPDATE users SET display_name = ? WHERE id = ?', [name, user.id]);
+    sendJson(res, 200, { ok: true, display_name: name });
+  })));
+
+  // A new password signs every other device out and gives this one a new session.
+  r.post('/api/me/password', auth(noDemo(async ({ req, res, user }) => {
+    const body = await readJson(req);
+    validateCredentials(user.username, body.new_password);
+    await confirmPassword(user, body.password);
+    const hash = await hashPassword(body.new_password);
+    await store.tx(async (t) => {
+      await t.run('UPDATE users SET password_hash = ? WHERE id = ?', [hash, user.id]);
+      await t.run('DELETE FROM sessions WHERE user_id = ?', [user.id]);
+    });
+    hub.drop(user.id);
+    const token = await createSession(store, user.id);
+    sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(token, secureOf(req)) });
+  })));
+
+  // "Log out all devices": every session of the user, this one included.
+  r.post('/api/sessions/revoke-all', auth(noDemo(async ({ req, res, user }) => {
+    const { changes } = await store.run('DELETE FROM sessions WHERE user_id = ?', [user.id]);
+    hub.drop(user.id);
+    sendJson(res, 200, { ok: true, sessions: Number(changes) }, { 'Set-Cookie': clearCookie(secureOf(req)) });
+  })));
+
+  // What belongs to the person goes: memberships, playlists, likes, follows,
+  // listening history, settings, sessions, and timings that aren't a church's.
+  // What belongs to a church stays with it, without saying who made it.
+  r.delete('/api/me', auth(noDemo(async ({ req, res, user }) => {
+    // ADMIN_USER_IDS names accounts by id, and SQLite may give a deleted id to the next sign-up.
+    if (isAdmin(user, adminIds)) throw new HttpError(409, 'This account manages the catalog (ADMIN_USER_IDS). Take it off that list first.', 'catalog_admin');
+    await confirmPassword(user, (await readJson(req)).password);
+    await store.tx((t) => deleteAccount(t, Number(user.id)));
+    hub.drop(user.id);
+    sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearCookie(secureOf(req)) });
+  })));
+}
+
+/** Delete a user inside a transaction. 409 last_admin if a church would be left without an admin. */
+export async function deleteAccount(t, userId) {
+  // Sorted, so two deletions lock their shared churches in the same order.
+  const orgs = (await t.all('SELECT org_id FROM org_members WHERE user_id = ?', [userId])).map((x) => x.org_id).sort();
+  for (const orgId of orgs) {
+    await lockOrg(t, orgId);
+    const member = await t.get('SELECT role FROM org_members WHERE org_id = ? AND user_id = ?', [orgId, userId]);
+    if (!member) continue;
+    await keepAnAdmin(t, orgId, member);
+    await t.run('DELETE FROM org_members WHERE org_id = ? AND user_id = ?', [orgId, userId]);
+    await audit(t, { orgId, action: 'member.account_deleted', targetType: 'user', details: { role: member.role } });
+  }
+  const playlists = (await t.all('SELECT id FROM playlists WHERE owner_id = ?', [userId])).map((p) => p.id);
+  if (playlists.length) {
+    await t.run(`DELETE FROM search_index WHERE kind = 'playlist' AND ref_id IN (${inList(playlists)})`, playlists);
+    await t.run(`DELETE FROM playlists WHERE id IN (${inList(playlists)})`, playlists); // playlist_tracks cascade
+  }
+  await t.run('DELETE FROM events WHERE user_id = ?', [userId]);
+  await t.run('DELETE FROM lyric_timings WHERE created_by = ? AND org_id IS NULL', [userId]);
+  // No foreign keys on these: cleared, so a later account with this id (SQLite
+  // reuses them) is never shown as the author.
+  await t.run('UPDATE audit_log SET user_id = NULL WHERE user_id = ?', [userId]);
+  await t.run("UPDATE audit_log SET target_id = NULL WHERE target_type = 'user' AND target_id = ?", [String(userId)]);
+  for (const table of ['songs', 'lyric_timings', 'org_invites', 'setlists', 'hymnals']) {
+    await t.run(`UPDATE ${table} SET created_by = NULL WHERE created_by = ?`, [userId]);
+  }
+  await t.run('UPDATE orgs SET created_by = 0 WHERE created_by = ?', [userId]); // NOT NULL
+  for (const table of ['sessions', 'liked_tracks', 'followed_artists', 'streams', 'generated_playlists', 'user_settings']) {
+    await t.run(`DELETE FROM ${table} WHERE user_id = ?`, [userId]);
+  }
+  await t.run('DELETE FROM users WHERE id = ?', [userId]);
+}

@@ -29,6 +29,7 @@ import { SECTION_LABEL } from './songs.js';
 import { register as registerListenerRoutes, songLyrics, langParam } from './listener-routes.js';
 import { register as registerChurchRoutes } from './church-routes.js';
 import { register as registerHymnalRoutes } from './hymnal-routes.js';
+import { register as registerAccountRoutes } from './account-routes.js';
 import { SONG_LANGUAGES, songLanguage, UI_LANGUAGE } from './languages.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -324,10 +325,11 @@ export async function createApp({
   }));
 
   // Feature route modules (Phases 3-6), registered before the catalog routes.
-  const routeCtx = { r, store, auth, catalog, scripture, youtube, youtubeDailySearchCap, adminIds, clientIp, isSecure, trustProxy, log };
+  const routeCtx = { r, store, auth, catalog, scripture, youtube, youtubeDailySearchCap, adminIds, clientIp, isSecure, trustProxy, hub, log };
   registerListenerRoutes(routeCtx);
   registerChurchRoutes(routeCtx);
   registerHymnalRoutes(routeCtx);
+  registerAccountRoutes(routeCtx);
 
   // ---------------- catalog ----------------
   r.get('/api/home', auth(async ({ res, user, query }) => {

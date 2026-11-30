@@ -14,7 +14,7 @@ import { inList } from './store.js';
 import { referenceName } from './scripture.js';
 import { toSlides } from './slides.js';
 import { SECTION_LABEL } from './songs.js';
-import { requireRole, permissionsOf, effectiveRole, ROLES } from './orgs.js';
+import { requireRole, permissionsOf, effectiveRole, lockOrg, keepAnAdmin, ROLES } from './orgs.js';
 import { assertNotDemo, resetChurchDemo, isChurchDemo, CHURCH_DEMO_USERNAME, CHURCH_DEMO_PASSWORD, DEMO_ORG_ID, DEMO_SESSION_TTL_MS } from './demo.js';
 import { parseLyrics } from '../public/js/lyrics-parse.js';
 import { songLanguage, SONG_LANGUAGES, UI_LANGUAGE } from './languages.js';
@@ -195,15 +195,6 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
     const row = id ? await q.get('SELECT user_id, role FROM org_members WHERE org_id = ? AND user_id = ?', [orgId, id]) : null;
     if (!row) throw notFound('Member not found');
     return { userId: Number(row.user_id), role: row.role };
-  }
-  // Touch the org row first: on Postgres this locks it, so two admins demoting
-  // each other at once run one after the other and the last-admin check holds.
-  const lockOrg = (t, orgId) => t.run('UPDATE orgs SET created_at = created_at WHERE id = ?', [orgId]);
-  /** 409 when taking `member` out of the admin role would leave the church without one. */
-  async function keepAnAdmin(t, orgId, member) {
-    if (member.role !== 'admin') return;
-    const { n } = await t.get("SELECT COUNT(*) AS n FROM org_members WHERE org_id = ? AND role = 'admin'", [orgId]);
-    if (Number(n) <= 1) throw new HttpError(409, 'A church needs at least one admin: make someone else an admin first', 'last_admin');
   }
 
   r.patch('/api/orgs/:orgId/members/:userId', auth(async ({ req, res, user, params }) => {

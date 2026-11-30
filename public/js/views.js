@@ -1,5 +1,6 @@
 import { api, rememberTracks, youtubeTrack } from './api.js';
 import { syncButton } from './tapsync.js';
+import { nameAndPassword, sessionsAndDeletion } from './account.js';
 import { lyricsButton } from './song-lyrics.js';
 import { h, icon, clear, img, mosaic, likedArt, fmtTime, fmtDuration, fmtNumber, fmtBytes, timeAgo, toast, showMenu, promptDialog, safely } from './ui.js';
 import { renderMarkdown } from './markdown.js';
@@ -943,6 +944,7 @@ export async function settings(el, _p, app) {
 
   el.append(h('h2', { class: 'section', style: { 'font-size': '18px', 'margin-bottom': '10px' } }, t('accountSection')));
   el.append(row(`${me.display_name} (@${me.username})`, t('planDescription'), h('span', { class: 'chip active' }, t('planBadge'))));
+  if (!me.is_demo) el.append(...nameAndPassword(app).map((x) => row(x.title, x.desc, x.control)));
 
   const langOptions = SONG_LANGUAGES.map((l) => [l.code, l.code === 'en' ? l.label : `${l.native} (${l.label})`]);
   el.append(row(t('languageSettingTitle'), t('languageSettingDesc'), select(getSongLang(), langOptions, (v) => app.changeLanguage(v))));
@@ -977,4 +979,5 @@ export async function settings(el, _p, app) {
   const out = h('button', { class: 'btn btn-ghost btn-sm' }, t('logoutTitle'));
   out.addEventListener('click', () => app.logout());
   el.append(row(t('logoutTitle'), t('logoutDesc'), out));
+  if (!me.is_demo) el.append(...sessionsAndDeletion(app).map((x) => row(x.title, x.desc, x.control)));
 }

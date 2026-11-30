@@ -121,6 +121,16 @@ export class ConnectHub {
     return { ok: true, active_device_id: to.id };
   }
 
+  /** Close every stream of a user (logged out everywhere, or the account is gone). */
+  drop(userId) {
+    const u = this.users.get(userId);
+    if (!u) return;
+    const streams = [...u.devices.values()];
+    u.devices.clear(); // first, so each stream's 'close' handler finds nothing to announce
+    this.users.delete(userId);
+    for (const d of streams) { try { d.res.end(); } catch { /* ignore */ } }
+  }
+
   stats() {
     let devices = 0, active = 0;
     for (const u of this.users.values()) { devices += u.devices.size; if (u.activeId) active++; }

@@ -43,7 +43,7 @@ export const api = {
   post: (u, b = {}, opts) => request('POST', u, b, opts),
   put: (u, b) => request('PUT', u, b),
   patch: (u, b) => request('PATCH', u, b),
-  del: (u) => request('DELETE', u),
+  del: (u, b) => request('DELETE', u, b),
 };
 
 // Small in-memory cache of track objects, so the player and Connect can

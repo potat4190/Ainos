@@ -51,6 +51,7 @@ export function client(base) {
     putJson: (u, b) => req('PUT', u, b),
     patch: (u, b) => req('PATCH', u, b),
     del: (u) => req('DELETE', u),
+    delJson: (u, b) => req('DELETE', u, b),
     get cookie() { return cookie; },
   };
 }

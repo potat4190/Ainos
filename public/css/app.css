@@ -104,6 +104,7 @@ h1, h2, h3 { margin: 0; letter-spacing: -0.01em; }
 .hint { margin: 16px 0 0; }
 .setting-row { display: flex; align-items: center; gap: 16px; justify-content: space-between; margin-bottom: 10px; }
 .setting-title { font-weight: 700; }
+.setting-row > .btn, .setting-row > .chip { flex: none; white-space: nowrap; }
 .np-hint { padding-left: 4px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
 .lang-select { height: 34px; padding: 0 12px; border-radius: 999px; background: var(--panel-3); color: var(--text); border: 1px solid var(--line); font-size: 13px; font-weight: 600; cursor: pointer; }
@@ -158,6 +159,8 @@ h1, h2, h3 { margin: 0; letter-spacing: -0.01em; }
 .btn-lg { height: 52px; font-size: 16px; }
 .btn-light { background: var(--text); color: #000; }
 .btn-light:hover { background: #e6e6e6; }
+.btn-danger { background: #c8102e; color: #fff; } /* 5.9:1 */
+.btn-danger:hover { background: #a80d26; }
 .btn:disabled { opacity: .55; cursor: progress; }
 button.link { background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
 .link { color: var(--text); text-decoration: underline; font-weight: 600; }
@@ -306,6 +309,9 @@ dialog h2 { margin-bottom: 16px; }
 .field { display: grid; gap: 6px; margin-bottom: 14px; font-size: 13px; font-weight: 600; }
 .field input, .field textarea, .field select { background: var(--panel-3); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font-weight: 400; }
 .field textarea { min-height: 80px; resize: vertical; }
+.field-help { font-weight: 400; }
+.dialog-intro { margin: -8px 0 16px; }
+.dialog-wide { width: min(94vw, 640px); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
 
 /* ---------- login ---------- */

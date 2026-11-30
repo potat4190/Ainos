@@ -381,7 +381,8 @@ import listenerStrings from './strings/listener.js';
 import churchStrings from './strings/church.js';
 import presentStrings from './strings/present.js';
 import hymnbookStrings from './strings/hymnbook.js';
-for (const part of [listenerStrings, churchStrings, presentStrings, hymnbookStrings]) Object.assign(STRINGS.en, part.en);
+import accountStrings from './strings/account.js';
+for (const part of [listenerStrings, churchStrings, presentStrings, hymnbookStrings, accountStrings]) Object.assign(STRINGS.en, part.en);
 
 /** The language songs are recommended in ('en' or 'ne'). */
 export function getSongLang() {
@@ -404,6 +405,7 @@ const ERROR_KEYS = {
   bad_credentials: 'errBadCredentials', username_taken: 'errUsernameTaken', bad_username: 'errBadUsername', bad_password: 'errBadPassword',
   rate_limited: 'errRateLimited', network: 'errNetwork', offline: 'errOffline', timeout: 'errTimeout', server: 'errServer', demo_private: 'errDemoPrivate',
   demo_not_allowed: 'errDemoNotAllowed', forbidden_role: 'errForbiddenRole', last_admin: 'errLastAdmin', invite_invalid: 'errInviteInvalid',
+  wrong_password: 'errWrongPassword', catalog_admin: 'errCatalogAdmin',
 };
 
 /** A message for an API error (the server's text when the code has no message of its own). */

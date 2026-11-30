@@ -18,6 +18,7 @@ import { toPg } from '../server/store.js';
 import { resetChurchDemo, DEMO_ORG_ID, DEMO_PLACEHOLDERS } from '../server/demo.js';
 import { importVideo, hideVideo } from '../server/youtube-import.js';
 import { thumbnailUrl } from '../server/youtube.js';
+import { deleteAccount } from '../server/account-routes.js';
 import { importHymnal, removeHymnal, hymnSongId } from '../server/hymnal-import.js';
 
 const PGlite = await import('@electric-sql/pglite').then((m) => m.PGlite, () => null);
@@ -492,6 +493,36 @@ test('the YouTube importer on Postgres, as the app role: add, match, repeat, hid
   assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM song_sources WHERE youtube_video_id LIKE 'pgvid%'"), 3);
   assert.deepEqual((await rows(pg, "SELECT title, fetched_at FROM youtube_video_cache WHERE video_id = 'pgvid000001'")).map((r) => [r.title, Number(r.fetched_at)]), [['Renamed on YouTube', 9000]]);
   assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM search_index WHERE kind = 'song' AND ref_id = $1", [first.songId]), 1);
+});
+
+test('deleting an account on Postgres, as the app role: the person’s rows go, the church’s stay unnamed', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  const uid = Number((await rows(pg, "INSERT INTO users (username, display_name, created_at) VALUES ('naomi', 'Naomi', 0) RETURNING id"))[0].id);
+  const other = Number((await rows(pg, "INSERT INTO users (username, display_name, created_at) VALUES ('boaz', 'Boaz', 0) RETURNING id"))[0].id);
+  await pg.db.query("INSERT INTO orgs (id, name, default_language, created_by, created_at) VALUES ('o1', 'Bethlehem', 'en', $1, 0)", [uid]);
+  await pg.db.query("INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES ('o1', $1, 'admin', 0)", [uid]);
+  await pg.db.query("INSERT INTO setlists (id, org_id, name, created_by, updated_at) VALUES ('s1', 'o1', 'Harvest', $1, 0)", [uid]);
+  await pg.db.query("INSERT INTO audit_log (id, org_id, user_id, action, target_type, target_id, created_at) VALUES ('a1', 'o1', $1, 'member.role', 'user', $2, 0)", [uid, String(uid)]);
+  await pg.db.query("INSERT INTO events (user_id, device_id, type, client_ts, server_ts) VALUES ($1, 'd', 'play_start', 0, 0)", [uid]);
+  await pg.db.query("INSERT INTO playlists (id, owner_id, name, description, color, is_public, created_at, updated_at) VALUES ('p1', $1, 'Gleaning', '', '#000000', 1, 0, 0)", [uid]);
+  await pg.db.query("INSERT INTO search_index (kind, ref_id, title, subtitle, folded) VALUES ('playlist', 'p1', 'Gleaning', '', ' gleaning')");
+
+  await assert.rejects(store.tx((t) => deleteAccount(t, uid)), (e) => e.code === 'last_admin');
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM users WHERE id = $1', [uid]), 1, 'rolled back');
+  await pg.db.query("INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES ('o1', $1, 'admin', 0)", [other]);
+  await store.tx((t) => deleteAccount(t, uid));
+
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM users WHERE id = $1', [uid]), 0);
+  for (const table of ['events', 'org_members', 'audit_log']) assert.equal(await count(pg, `SELECT COUNT(*) AS n FROM ${table} WHERE user_id = $1`, [uid]), 0, table);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM playlists WHERE id = 'p1'"), 0);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM search_index WHERE ref_id = 'p1'"), 0);
+  assert.deepEqual(await rows(pg, "SELECT name, created_by FROM setlists WHERE id = 's1'"), [{ name: 'Harvest', created_by: null }]);
+  assert.equal(Number((await rows(pg, "SELECT created_by FROM orgs WHERE id = 'o1'"))[0].created_by), 0);
+  assert.deepEqual(await rows(pg, "SELECT user_id, target_id FROM audit_log WHERE id = 'a1'"), [{ user_id: null, target_id: null }]);
+  await pg.connectTo('owner');
 });
 
 test('a generated file that lost a table’s rows does not wipe the lyrics', { skip: SKIP }, async () => {
