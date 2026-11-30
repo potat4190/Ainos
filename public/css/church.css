@@ -225,3 +225,33 @@
 @media (max-width: 640px) {
   .ch-set, .ch-log li { flex-wrap: wrap; gap: 6px 12px; }
 }
+
+/* Songs and arrangements (church-songs.js) */
+.ch-songs-head { display: flex; flex-direction: column; gap: 6px; }
+.ch-back { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; color: var(--text-2); font-weight: 600; font-size: 14px; }
+.ch-back .icon { width: 18px; height: 18px; }
+.ch-songs-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.ch-songs-title p { margin: 0; }
+.ch-song-actions, .ch-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.ch-tags:not(:empty) { margin-top: 8px; }
+.ch-songs { display: flex; flex-direction: column; gap: 12px; }
+.ch-songs .chips { margin: 0; }
+.ch-songs .chip.active .ch-count { background: transparent; color: inherit; }
+.ch-song .ch-tag { margin-right: 10px; }
+.ch-card-link { margin-bottom: 0; align-items: center; }
+a.ch-row-title { color: inherit; }
+.ch-words { columns: 2 260px; column-gap: 28px; }
+.ch-words section { break-inside: avoid; margin-bottom: 18px; }
+.ch-words h3 { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); margin: 0 0 4px; }
+.ch-words p { margin: 0; line-height: 1.5; }
+.ch-arr-order { color: var(--text-2); font-size: 13px; line-height: 1.4; }
+.ch-member .ch-row-title .ch-pill { margin-left: 8px; }
+.ch-arr-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.ch-arr-list .icon-btn { flex: none; width: 30px; height: 30px; }
+.ch-arr-list .icon-btn:disabled { opacity: .3; }
+.ch-field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 640px) {
+  .ch-song { flex-wrap: wrap; }
+  .ch-song .ch-tag { margin: 0 0 8px 12px; }
+  .ch-song a { flex-basis: 100%; }
+}

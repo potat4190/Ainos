@@ -405,7 +405,8 @@ const ERROR_KEYS = {
   bad_credentials: 'errBadCredentials', username_taken: 'errUsernameTaken', bad_username: 'errBadUsername', bad_password: 'errBadPassword',
   rate_limited: 'errRateLimited', network: 'errNetwork', offline: 'errOffline', timeout: 'errTimeout', server: 'errServer', demo_private: 'errDemoPrivate',
   demo_not_allowed: 'errDemoNotAllowed', forbidden_role: 'errForbiddenRole', last_admin: 'errLastAdmin', invite_invalid: 'errInviteInvalid',
-  wrong_password: 'errWrongPassword', confirm_name: 'errConfirmName', catalog_admin: 'errCatalogAdmin',
+  wrong_password: 'errWrongPassword', confirm_name: 'errConfirmName', hymnal_song: 'errHymnalSong', name_taken: 'errNameTaken',
+  default_arrangement: 'errDefaultArrangement', not_own_song: 'errNotOwnSong', catalog_admin: 'errCatalogAdmin',
 };
 
 /** A message for an API error (the server's text when the code has no message of its own). */

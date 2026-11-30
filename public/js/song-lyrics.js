@@ -13,12 +13,17 @@ export async function lyricsChurches() {
   return (await syncTargets()).filter((x) => x.orgId);
 }
 
-/** What a church already saved for this song and language, as paste text ('' if nothing). */
+/**
+ * What a church already saved for this song and language, as paste text. A
+ * song with shared words only starts from those, so a church changes the line
+ * it sings differently instead of pasting a whole hymn ('' if it has no words).
+ */
 function savedText(detail, orgId, language) {
-  const sections = detail.sections.filter((s) => s.org_id === orgId && s.language === language);
-  if (!sections.length) return '';
-  const order = detail.arrangements.find((a) => a.org_id === orgId && a.name === 'Default')?.section_order || [];
-  return lyricsText(sections, order);
+  const of = (id) => detail.sections.filter((s) => (s.org_id ?? null) === id && s.language === language);
+  const own = of(orgId);
+  if (own.length) return lyricsText(own, detail.arrangements.find((a) => a.org_id === orgId && a.name === 'Default')?.section_order || []);
+  const shared = detail.arrangements.filter((a) => !a.org_id);
+  return lyricsText(of(null), (shared.find((a) => a.name === 'All verses') || shared[0])?.section_order || []);
 }
 
 /**

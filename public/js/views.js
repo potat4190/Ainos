@@ -2,6 +2,7 @@ import { api, rememberTracks, youtubeTrack } from './api.js';
 import { syncButton } from './tapsync.js';
 import { nameAndPassword, sessionsAndDeletion } from './account.js';
 import { lyricsButton } from './song-lyrics.js';
+import { SECTION_ORDER } from './lyrics-parse.js';
 import { h, icon, clear, img, mosaic, likedArt, fmtTime, fmtDuration, fmtNumber, fmtBytes, timeAgo, toast, showMenu, promptDialog, safely } from './ui.js';
 import { renderMarkdown } from './markdown.js';
 import { LOUDNESS_TARGETS } from './player.js';
@@ -483,7 +484,6 @@ function songResult(app, sg) {
 
 // ------------------------------------------------------------- synced lyrics (Phase 4)
 
-const LABEL_ORDER = ['I', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'PC', 'C', 'C2', 'B', 'T', 'E'];
 const MANUAL_SCROLL_MS = 5000; // spec 4.5: manual scrolling pauses auto-scroll this long
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 const userScrolls = new WeakMap(); // scroller -> when the user last scrolled it
@@ -548,15 +548,15 @@ export function lyricsView(app, { track, detail, scroller }) {
       block.items.push(b);
     }
     const sung = new Set(timing.timings.map((x) => x.label));
-    const rest = [...byLabel.values()].filter((x) => !sung.has(x.label)).sort((a, b) => LABEL_ORDER.indexOf(a.label) - LABEL_ORDER.indexOf(b.label));
+    const rest = [...byLabel.values()].filter((x) => !sung.has(x.label)).sort((a, b) => SECTION_ORDER.indexOf(a.label) - SECTION_ORDER.indexOf(b.label));
     if (rest.length) {
       more = h('section', { class: 'lyrics-more' }, h('h3', {}, t('lyricsMoreVerses')),
         rest.map((x) => sectionEl(x.label, x.lines.map((l) => h('p', { class: 'lyric-static' }, l)))));
     }
   } else {
-    const arrangement = detail.arrangements.find((a) => a.org_id) || detail.arrangements.find((a) => a.name === 'All verses') || detail.arrangements[0];
+    const arrangement = detail.arrangements.find((a) => a.org_id && a.name === 'Default') || detail.arrangements.find((a) => a.name === 'All verses') || detail.arrangements[0];
     const order = (arrangement?.section_order || []).filter((l) => byLabel.has(l));
-    const labels = order.length ? order : [...byLabel.keys()].sort((a, b) => LABEL_ORDER.indexOf(a) - LABEL_ORDER.indexOf(b));
+    const labels = order.length ? order : [...byLabel.keys()].sort((a, b) => SECTION_ORDER.indexOf(a) - SECTION_ORDER.indexOf(b));
     for (const label of labels) blocks.push({ label, items: byLabel.get(label).lines.map((l) => h('p', { class: 'lyric-static' }, l)) });
   }
 
@@ -565,9 +565,9 @@ export function lyricsView(app, { track, detail, scroller }) {
   // arrangement or the recording's (so lines missing from an earlier sync can be timed).
   const syncHost = h('div', { class: 'lyrics-sync' });
   if (source) {
-    const arrangement = detail.arrangements.find((a) => a.org_id) || detail.arrangements.find((a) => a.name === 'Recording') || detail.arrangements.find((a) => a.name === 'All verses') || detail.arrangements[0];
+    const arrangement = detail.arrangements.find((a) => a.org_id && a.name === 'Default') || detail.arrangements.find((a) => a.name === 'Recording') || detail.arrangements.find((a) => a.name === 'All verses') || detail.arrangements[0];
     const order = (arrangement?.section_order || []).filter((l) => byLabel.has(l));
-    const labels = order.length ? order : [...byLabel.keys()].sort((a, b) => LABEL_ORDER.indexOf(a) - LABEL_ORDER.indexOf(b));
+    const labels = order.length ? order : [...byLabel.keys()].sort((a, b) => SECTION_ORDER.indexOf(a) - SECTION_ORDER.indexOf(b));
     const existing = timing ? timing.timings.filter((x) => byLabel.get(x.label)?.lines[x.line] != null) : [];
     const timed = new Set(existing.map((x) => `${x.label}|${x.line}`));
     const coversAll = existing.length > 0 && [...byLabel.values()].every((x) => x.lines.every((_, line) => timed.has(`${x.label}|${line}`)));

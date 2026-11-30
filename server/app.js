@@ -28,6 +28,7 @@ import { int, usfmRef } from './validate.js';
 import { SECTION_LABEL } from './songs.js';
 import { register as registerListenerRoutes, songLyrics, langParam } from './listener-routes.js';
 import { register as registerChurchRoutes } from './church-routes.js';
+import { register as registerChurchSongRoutes } from './church-songs.js';
 import { register as registerHymnalRoutes } from './hymnal-routes.js';
 import { register as registerAccountRoutes } from './account-routes.js';
 import { SONG_LANGUAGES, songLanguage, UI_LANGUAGE } from './languages.js';
@@ -328,6 +329,7 @@ export async function createApp({
   const routeCtx = { r, store, auth, catalog, scripture, youtube, youtubeDailySearchCap, adminIds, clientIp, isSecure, trustProxy, hub, log };
   registerListenerRoutes(routeCtx);
   registerChurchRoutes(routeCtx);
+  registerChurchSongRoutes(routeCtx);
   registerHymnalRoutes(routeCtx);
   registerAccountRoutes(routeCtx);
 

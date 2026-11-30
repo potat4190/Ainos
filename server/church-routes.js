@@ -1,4 +1,5 @@
-// Church routes: orgs, members, setlists, org songs and lyrics, the church demo sign-in.
+// Church routes: orgs, members, invites, setlists, the church demo sign-in. A
+// church's songs, lyrics and arrangements are in church-songs.js.
 // Owner: Phase 5 (churches, setlists, church demo). Registered by createApp (server/app.js) with the shared context.
 //
 // Isolation rule (spec 5.2): every route starts with requireRole(), and every
@@ -9,38 +10,20 @@ import { HttpError, sendJson, readJson } from './http.js';
 import { hashPassword, createSession, sessionCookie, rateLimiter, rateLimit, setSessionDemoRole } from './auth.js';
 import { audit } from './audit.js';
 import { str, int, usfmRef, oneOf } from './validate.js';
-import { randomId, searchText } from './util.js';
+import { randomId } from './util.js';
 import { inList } from './store.js';
 import { referenceName } from './scripture.js';
-import { toSlides } from './slides.js';
-import { SECTION_LABEL } from './songs.js';
 import { requireRole, permissionsOf, effectiveRole, lockOrg, keepAnAdmin, ROLES } from './orgs.js';
 import { assertNotDemo, resetChurchDemo, isChurchDemo, CHURCH_DEMO_USERNAME, CHURCH_DEMO_PASSWORD, DEMO_ORG_ID, DEMO_SESSION_TTL_MS } from './demo.js';
-import { parseLyrics } from '../public/js/lyrics-parse.js';
 import { songLanguage, SONG_LANGUAGES, UI_LANGUAGE } from './languages.js';
-import { visibleHymnals, orgHymnal, hymnNumbers, hymnalEntries, slideHymns, hymnalCredit } from './hymnals.js';
+import { visibleHymnals, orgHymnal, hymnalEntries, slideHymns, hymnalCredit } from './hymnals.js';
 import { deleteOrg } from './org-wipe.js';
-import { inScript, SCRIPTS } from '../public/js/translit.js';
+import { SCRIPTS } from '../public/js/translit.js';
+import { songSlides, songOptions } from './church-songs.js';
+import { LIMITS, bad, notFound, idParam, optionalId, splitLines, firstLine, parseJson } from './church-common.js';
 
-export const LIMITS = Object.freeze({
-  setlistsPerOrg: 500, itemsPerSetlist: 40, openInvitesPerOrg: 50, textChars: 500, songsPerOrg: 2000,
-  sectionsPerSong: 30, linesPerSection: 12, charsPerLine: 120, arrangementLength: 100, pasteChars: 20_000, orgsPerUser: 20,
-});
 const KINDS = ['song', 'scripture', 'text', 'blank'];
-const SECTION_ORDER = ['I', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'PC', 'C', 'C2', 'B', 'T', 'E'];
 
-const bad = (message) => new HttpError(400, message, 'invalid_input');
-const notFound = (what = 'Not found') => new HttpError(404, what, 'not_found');
-/** An id from the URL: 404 for anything that can't be one of ours. */
-const idParam = (v, what) => {
-  if (typeof v !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(v)) throw notFound(what);
-  return v;
-};
-const optionalId = (v, name) => {
-  if (v == null || v === '') return null;
-  if (typeof v !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(v)) throw bad(`${name} is not valid`);
-  return v;
-};
 /** A service date: YYYY-MM-DD that is a real day, or null. */
 function serviceDate(v) {
   if (v == null || v === '') return null;
@@ -57,31 +40,12 @@ const roleParam = (v) => {
   if (!ROLES.includes(v)) throw bad(`role must be one of: ${ROLES.join(', ')}`);
   return v;
 };
-const splitLines = (s) => String(s ?? '').split('\n');
-const firstLine = (s) => splitLines(s)[0].slice(0, 80);
-const parseJson = (s, fallback) => { try { return JSON.parse(s); } catch { return fallback; } };
-
-/** Pasted lyrics, parsed here and never trusted from the client (spec 4.2), within the limits: { sections, arrangement }. */
-function checkedLyrics(value) {
-  const text = str(value, { name: 'text', min: 1, max: LIMITS.pasteChars, multiline: true });
-  const { sections, arrangement } = parseLyrics(text);
-  if (!sections.length) throw bad('No lyrics found in text');
-  if (sections.length > LIMITS.sectionsPerSong) throw bad(`A song can have at most ${LIMITS.sectionsPerSong} sections`);
-  for (const s of sections) {
-    if (!SECTION_LABEL.test(s.label)) throw bad(`Section ${s.label}: at most 9 verses, and labels like V1, C, B`);
-    if (s.lines.length > LIMITS.linesPerSection) throw bad(`Section ${s.label} has more than ${LIMITS.linesPerSection} lines: split it with a blank line`);
-    const long = s.lines.find((l) => [...l].length > LIMITS.charsPerLine);
-    if (long) throw bad(`Section ${s.label}: lines can be at most ${LIMITS.charsPerLine} characters`);
-  }
-  if (arrangement.length > LIMITS.arrangementLength) throw bad('The song repeats too many sections');
-  return { sections, arrangement };
-}
 
 /**
  * @param {object} ctx { r, store, auth, catalog, scripture, youtube, youtubeDailySearchCap, adminIds, clientIp, isSecure, trustProxy, log }
  *   r: Router (r.get/post/put/patch/delete(pattern, handler)); auth(handler) adds ctx.user or 401s.
  */
-export function register({ r, store, auth, scripture, clientIp, isSecure, trustProxy }) {
+export function register({ r, store, auth, catalog, scripture, clientIp, isSecure, trustProxy }) {
   // ---------------- the church demo sign-in ----------------
   // Like "Try the demo" (server/app.js): reset, then sign in, with the same limits and session length.
   const demoLimiter = rateLimiter(store, { name: 'church-demo', limit: 6, windowMs: 60_000 });
@@ -395,6 +359,8 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
     const nepali = new Set(songIds.length
       ? (await store.all(`SELECT DISTINCT song_id FROM song_sections WHERE song_id IN (${inList(songIds)}) AND language = 'ne' AND (org_id IS NULL OR org_id = ?)`, [...songIds, orgId])).map((x) => x.song_id)
       : []);
+    // What each song offers the editor's options dialog: its arrangements and recordings.
+    const options = await songOptions(store, catalog, orgId, [...songs.keys()]);
     return {
       id: s.id, name: s.name, service_date: s.service_date, updated_at: Number(s.updated_at),
       items: items.map((i) => {
@@ -402,7 +368,7 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
         const title = i.kind === 'song' ? song?.title ?? '' : i.kind === 'scripture' ? referenceName(i.usfm_ref) : i.kind === 'text' ? firstLine(i.text) : '';
         return {
           id: i.id, kind: i.kind, title, song_id: i.song_id, arrangement_id: i.arrangement_id, source_id: i.source_id, usfm_ref: i.usfm_ref, text: i.text,
-          ...(i.kind === 'song' ? { artist: song?.artist ?? '', org_song: !!song?.org_id, missing: !song, script: i.script ?? null, nepali: nepali.has(i.song_id) } : {}),
+          ...(i.kind === 'song' ? { artist: song?.artist ?? '', org_song: !!song?.org_id, missing: !song, script: i.script ?? null, nepali: nepali.has(i.song_id), ...(options.get(i.song_id) ?? { arrangements: [], sources: [] }) } : {}),
         };
       }),
     };
@@ -533,144 +499,7 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
     sendJson(res, 200, await setlistDto(m.org_id, params.id));
   }));
 
-  // ---------------- songs ----------------
-  // The songs a setlist can use: global songs with global lyrics (the hymns),
-  // global songs this church has pasted lyrics for, and the church's own songs.
-  r.get('/api/orgs/:orgId/songs', auth(async ({ res, user, params }) => {
-    const m = await requireRole(store, user, params.orgId, 'org.view');
-    const rows = await store.all(`SELECT s.id, s.title, s.artist, s.language, s.org_id FROM songs s
-      WHERE s.org_id = ? OR (s.org_id IS NULL AND EXISTS (SELECT 1 FROM song_sections x WHERE x.song_id = s.id AND (x.org_id IS NULL OR x.org_id = ?)))
-      LIMIT 3000`, [m.org_id, m.org_id]);
-    // Each song's number in the church's hymnal, so the song search finds "123" (spec 5.8).
-    const numbers = await hymnNumbers(store, (await orgHymnal(store, m.org))?.id);
-    sendJson(res, 200, rows.map((x) => ({ id: x.id, title: x.title, artist: x.artist, language: x.language, org_song: x.org_id !== null, hymn_number: numbers.get(x.id) ?? null }))
-      .sort((a, b) => Number(b.org_song) - Number(a.org_song) || a.title.localeCompare(b.title)));
-  }));
-
-  r.post('/api/orgs/:orgId/songs', auth(async ({ req, res, user, params }) => {
-    const m = await requireRole(store, user, params.orgId, 'song.edit');
-    const body = await readJson(req);
-    const title = str(body.title, { name: 'title', min: 1, max: 120 });
-    const artist = body.artist == null ? '' : str(body.artist, { name: 'artist', max: 120 });
-    const { sections, arrangement } = checkedLyrics(body.text);
-    await rateLimit(store, `user:${user.id}:org-song`, { limit: 60, windowSec: 3600, message: 'Too many songs added, try again later' });
-    const songId = randomId();
-    const arrangementId = randomId();
-    const language = m.org.default_language;
-    await store.tx(async (t) => {
-      const { n } = await t.get('SELECT COUNT(*) AS n FROM songs WHERE org_id = ?', [m.org_id]);
-      if (Number(n) >= LIMITS.songsPerOrg) throw new HttpError(409, `A church can keep at most ${LIMITS.songsPerOrg} songs`, 'limit_reached');
-      const now = Date.now();
-      await t.run('INSERT INTO songs (id, title, artist, language, ccli_number, public_domain, org_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, 0, ?, ?, ?, ?)',
-        [songId, title, artist, language, m.org_id, user.id, now, now]);
-      for (const s of sections) {
-        const lines = s.lines.join('\n');
-        await t.run('INSERT INTO song_sections (id, song_id, language, label, lines, folded, org_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          [randomId(), songId, language, s.label, lines, searchText(s.lines.join(' '), ''), m.org_id]);
-      }
-      await t.run('INSERT INTO song_arrangements (id, song_id, org_id, name, section_order) VALUES (?, ?, ?, ?, ?)',
-        [arrangementId, songId, m.org_id, 'Default', JSON.stringify(arrangement)]);
-      await audit(t, { orgId: m.org_id, userId: user.id, action: 'song.create', targetType: 'song', targetId: songId,
-        details: { title, sections: sections.map((s) => s.label), arrangement } });
-    });
-    sendJson(res, 201, { id: songId, title, artist, language, org_song: true, arrangement_id: arrangementId, sections, arrangement });
-  }));
-
-  // A church's own lyrics for a song already in the catalog (a YouTube song,
-  // or its own words for a hymn): private to the church, they replace the
-  // church's earlier lyrics for that language and are what tap-to-sync then
-  // times (spec 4.1: the song can be global while its lyrics are a church's).
-  // The church's timings for that language stay only where every line they
-  // time still exists.
-  r.put('/api/orgs/:orgId/songs/:songId/lyrics', auth(async ({ req, res, user, params }) => {
-    const m = await requireRole(store, user, params.orgId, 'song.edit');
-    const song = await store.get('SELECT id, title, language, org_id FROM songs WHERE id = ? AND (org_id IS NULL OR org_id = ?)', [idParam(params.songId, 'Song not found'), m.org_id]);
-    if (!song) throw notFound('Song not found');
-    const body = await readJson(req);
-    const language = body.language == null || body.language === '' ? song.language : body.language;
-    if (!SONG_LANGUAGES.includes(language)) throw bad(`language must be one of ${SONG_LANGUAGES.join(', ')}`);
-    const { sections, arrangement } = checkedLyrics(body.text);
-    await rateLimit(store, `user:${user.id}:org-lyrics`, { limit: 60, windowSec: 3600, message: 'Too many lyrics saved, try again later' });
-    let timingsRemoved = 0;
-    await store.tx(async (t) => {
-      const before = await t.all('SELECT label FROM song_sections WHERE song_id = ? AND language = ? AND org_id = ?', [song.id, language, m.org_id]);
-      await t.run('DELETE FROM song_sections WHERE song_id = ? AND language = ? AND org_id = ?', [song.id, language, m.org_id]);
-      for (const s of sections) {
-        await t.run('INSERT INTO song_sections (id, song_id, language, label, lines, folded, org_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          [randomId(), song.id, language, s.label, s.lines.join('\n'), searchText(s.lines.join(' '), ''), m.org_id]);
-      }
-      // The church's sung order: its "Default" arrangement, replaced.
-      await t.run("DELETE FROM song_arrangements WHERE song_id = ? AND org_id = ? AND name = 'Default'", [song.id, m.org_id]);
-      await t.run('INSERT INTO song_arrangements (id, song_id, org_id, name, section_order) VALUES (?, ?, ?, ?, ?)',
-        [randomId(), song.id, m.org_id, 'Default', JSON.stringify(arrangement)]);
-      // Timings that point at a line the new lyrics no longer have would show the wrong words: drop them.
-      const lineCount = new Map(sections.map((s) => [s.label, s.lines.length]));
-      const timed = await t.all(`SELECT lt.id, lt.timings FROM lyric_timings lt JOIN song_sources ss ON ss.id = lt.source_id
-        WHERE ss.song_id = ? AND lt.language = ? AND lt.org_id = ?`, [song.id, language, m.org_id]);
-      for (const row of timed) {
-        const list = parseJson(row.timings, null);
-        const fits = Array.isArray(list) && list.every((x) => x && lineCount.has(x.label) && Number(x.line) < lineCount.get(x.label));
-        if (!fits) { await t.run('DELETE FROM lyric_timings WHERE id = ?', [row.id]); timingsRemoved++; }
-      }
-      await audit(t, { orgId: m.org_id, userId: user.id, action: 'song.lyrics.replace', targetType: 'song', targetId: song.id,
-        details: { title: song.title, language, before: before.map((x) => x.label), sections: sections.map((s) => s.label), arrangement, timings_removed: timingsRemoved } });
-    });
-    sendJson(res, 200, { song_id: song.id, language, sections, arrangement, timings_removed: timingsRemoved });
-  }));
-
   // ---------------- slides (for the Present dialog) ----------------
-  /** Slides for one song item, from global + this org's lyrics only. */
-  async function songSlides(orgId, item, hymns = new Map()) {
-    const song = await store.get('SELECT id, title, language, org_id FROM songs WHERE id = ? AND (org_id IS NULL OR org_id = ?)', [item.song_id, orgId]);
-    if (!song) return { title: '', slides: [], source: null, hasTimings: false };
-    // Sections: this church's row wins over the global one for the same label.
-    const rows = await store.all('SELECT language, label, lines, org_id FROM song_sections WHERE song_id = ? AND (org_id IS NULL OR org_id = ?)', [song.id, orgId]);
-    const lang = rows.some((x) => x.language === song.language) ? song.language : rows[0]?.language;
-    const byLabel = new Map();
-    for (const x of rows.filter((x) => x.language === lang)) if (!byLabel.has(x.label) || x.org_id) byLabel.set(x.label, x);
-    const sections = [...byLabel.values()]
-      .sort((a, b) => SECTION_ORDER.indexOf(a.label) - SECTION_ORDER.indexOf(b.label))
-      .map((x) => ({ label: x.label, lines: splitLines(x.lines) }));
-
-    // Arrangement: the item's, else the church's own, else the hymn's recording order.
-    const arrangements = await store.all('SELECT id, org_id, name, section_order FROM song_arrangements WHERE song_id = ? AND (org_id IS NULL OR org_id = ?)', [song.id, orgId]);
-    const arr = arrangements.find((a) => a.id === item.arrangement_id)
-      || arrangements.filter((a) => a.org_id).sort((a, b) => a.name.localeCompare(b.name))[0]
-      || arrangements.find((a) => !a.org_id && a.name === 'Recording')
-      || arrangements.filter((a) => !a.org_id).sort((a, b) => a.name.localeCompare(b.name))[0];
-    const known = new Set(sections.map((s) => s.label));
-    let order = arr ? parseJson(arr.section_order, []) : [];
-    order = Array.isArray(order) ? order.filter((l) => known.has(l)) : [];
-    if (!order.length) order = sections.map((s) => s.label);
-
-    // Source: the item's, else the native recording, else a YouTube video.
-    const sources = await store.all("SELECT id, source, track_id, youtube_video_id FROM song_sources WHERE song_id = ? AND available = 1 ORDER BY source, id", [song.id]);
-    const src = sources.find((x) => x.id === item.source_id) || sources.find((x) => x.source === 'ainos') || sources.find((x) => x.source === 'youtube') || null;
-    const source = !src ? null : src.source === 'ainos' ? { type: 'track', trackId: src.track_id } : { type: 'youtube', videoId: src.youtube_video_id };
-
-    // Timings for that one recording: this church's, else global.
-    let timings = null;
-    if (src) {
-      const trows = await store.all('SELECT timings, offset_ms, org_id, arrangement_id FROM lyric_timings WHERE source_id = ? AND language = ? AND (org_id IS NULL OR org_id = ?)', [src.id, lang, orgId]);
-      const pick = trows.sort((a, b) => Number(!!b.org_id) - Number(!!a.org_id) || Number(b.arrangement_id === arr?.id) - Number(a.arrangement_id === arr?.id))[0];
-      const list = pick ? parseJson(pick.timings, null) : null;
-      if (Array.isArray(list) && list.length) timings = list.map((x) => ({ ...x, ms: Number(x.ms) + Number(pick.offset_ms || 0) }));
-    }
-    const hymn = hymns.get(song.id);
-    const hymnNumber = hymn?.number ?? null;
-    // Nepali words in the script picked for this item. With both, each line has
-    // its Roman line under it, so a slide holds fewer lines.
-    const script = lang === 'ne' ? item.script : null;
-    const slides = toSlides(sections, order, { maxLines: script === 'both' ? 3 : 4, timings }).map((s) => {
-      const shown = inScript(s.lines, script);
-      return shown.roman ? { ...s, lines: shown.lines, roman: shown.roman } : { ...s, lines: shown.lines };
-    });
-    const title = script === 'roman' ? inScript([song.title], 'roman').lines[0] : song.title;
-    const titleRoman = script === 'both' ? inScript([song.title], 'both').roman?.[0] ?? null : null;
-    // A hymnal's credit (e.g. its license's required attribution) goes on the title slide.
-    return { title, ...(titleRoman ? { titleRoman } : {}), hymnNumber, ...(hymn?.credit ? { credit: hymn.credit } : {}), script, slides, source, hasTimings: !!timings };
-  }
-
   r.get('/api/orgs/:orgId/setlists/:id/slides', auth(async ({ res, user, params }) => {
     const m = await requireRole(store, user, params.orgId, 'projection.run');
     const s = await setlistDto(m.org_id, params.id);
@@ -679,7 +508,7 @@ export function register({ r, store, auth, scripture, clientIp, isSecure, trustP
     for (const [i, it] of s.items.entries()) {
       const base = { id: it.id, kind: it.kind, title: it.title, slides: [], source: null, hasTimings: false };
       if (it.kind === 'song') {
-        items.push({ ...base, ...(await songSlides(m.org_id, it, hymns)), id: it.id, kind: it.kind });
+        items.push({ ...base, ...(await songSlides(store, m.org_id, it, hymns)), id: it.id, kind: it.kind });
       } else if (it.kind === 'scripture') {
         const p = await scripture.getPassage({ usfm: it.usfm_ref, language: UI_LANGUAGE });
         const reference = p.reference || referenceName(it.usfm_ref);

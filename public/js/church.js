@@ -5,8 +5,9 @@
 import { h, icon, clear, toast, formDialog, safely } from './ui.js';
 import { api } from './api.js';
 import { t, getSongLang, UI_LOCALE, errorText, sectionName } from './i18n.js';
-import { num, plural, enc, orgUrl, fmtDate, rememberChurch, openDialog, field, slideThumb, pasteLyrics, loadChurch } from './church-ui.js';
+import { num, plural, enc, orgUrl, songHref, arrangementName, foldTitle, fmtDate, rememberChurch, openDialog, field, slideThumb, pasteLyrics, loadChurch } from './church-ui.js';
 import { settingsCard, activityCard } from './church-admin.js';
+import { songsCard } from './church-songs.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { openPresentDialog } from './present/present.js';
 import { forgetSyncTargets } from './tapsync.js';
@@ -25,14 +26,23 @@ function nextSundayUtc() {
 
 // ---------------------------------------------------------------- start
 
+/** The Church links: in the sidebar, and on a phone in the bottom bar (in place of "Under the hood", which the account menu has too). */
+function showChurchNav(on) {
+  for (const id of ['nav-church', 'mnav-church']) {
+    const link = document.getElementById(id);
+    if (link) link.hidden = !on;
+  }
+  const internals = document.getElementById('mnav-internals');
+  if (internals) internals.hidden = on;
+}
+
 /** Called once when the app starts, with the signed-in user in app.me. */
 export async function onStart(app) {
   const demo = isChurchDemo(app);
   let orgs = [];
   try { orgs = await api.get('/api/me/orgs'); } catch { /* the nav link just stays hidden */ }
-  const nav = document.getElementById('nav-church');
   // Everyone but the listener demo sees it: a member goes to their church, anyone else can create one.
-  if (nav) nav.hidden = !(orgs.length || demo || !app.me?.is_demo);
+  showChurchNav(!!(orgs.length || demo || !app.me?.is_demo));
   // The shared-demo banner (app.js) is up by now; for the church demo it says what this demo shares.
   if (demo) {
     const text = document.querySelector('#demo-banner .demo-banner-text > span');
@@ -199,9 +209,6 @@ function hymnPicker(org, hymnals, pick) {
   return { el, focus: () => find.focus() };
 }
 
-/** Lowercase, accents and spaces folded, for matching a typed title. */
-const foldTitle = (s) => String(s ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
-
 /** A Scripture reading by USFM reference (the server validates it). */
 function pickScripture(onPick) {
   const input = h('input', { class: 'ch-input', type: 'text', maxlength: '20', placeholder: t('chScriptureRefPh'), autocomplete: 'off', spellcheck: 'false' });
@@ -295,6 +302,21 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     list.children[i + d]?.querySelector(`[data-btn="${d < 0 ? 'up' : 'down'}"]:not([disabled])`)?.focus();
   });
 
+  /** Which arrangement and which recording one song item uses; '' = the usual one. */
+  async function itemOptions(item, i) {
+    const fields = [];
+    // The church's "Default" is the usual order already.
+    const arrs = item.arrangements.filter((a) => !(a.own && a.name === 'Default') || a.id === item.arrangement_id);
+    if (arrs.length) fields.push({ name: 'arrangement_id', label: t('chArrangement'), type: 'select', value: item.arrangement_id || '', options: [['', t('chArrUsual')], ...arrs.map((a) => [a.id, arrangementName(a)])] });
+    if (item.sources.length) fields.push({ name: 'source_id', label: t('chRecording'), type: 'select', value: item.source_id || '', help: t('chRecordingHelp'), options: [['', t('chRecordingUsual')], ...item.sources.map((s) => [s.id, [s.name, s.by].filter(Boolean).join(' · ')])] });
+    await formDialog({
+      title: itemTitle(item),
+      fields,
+      onSubmit: (v) => save(setlist.items.map((x, j) => (j === i ? { ...x, ...Object.fromEntries(Object.entries(v).map(([k, id]) => [k, id || null])) } : x))),
+    });
+    list.children[i]?.querySelector('[data-btn]:not([disabled])')?.focus();
+  }
+
   function row(item, i, count) {
     // A Nepali song's words show in Devanagari, Roman letters or both (spec 5.8).
     const nepali = item.kind === 'song' && item.nepali;
@@ -304,9 +326,14 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
         onchange: safely(async (e) => { await save(setlist.items.map((x, j) => (j === i ? { ...x, script: e.target.value } : x))); }) },
       SCRIPTS.map((s) => h('option', { value: s, selected: s === script }, t(SCRIPT_NAME[s]))))
       : null;
-    const sub = [t(KIND_LABEL[item.kind]), item.kind === 'song' ? item.artist : null, nepali && !scriptSel && script !== 'devanagari' ? t(SCRIPT_NAME[script]) : null,
+    // What this item picked instead of the usual order and recording.
+    const arr = item.arrangements?.find((a) => a.id === item.arrangement_id);
+    const src = item.sources?.find((s) => s.id === item.source_id);
+    const sub = [t(KIND_LABEL[item.kind]), item.kind === 'song' ? item.artist : null, arr ? arrangementName(arr) : null, src ? src.name : null, nepali && !scriptSel && script !== 'devanagari' ? t(SCRIPT_NAME[script]) : null,
       count ? plural('chSlides', count) : null].filter(Boolean).join(' · ');
+    const choices = item.kind === 'song' && (item.arrangements?.length > 1 || item.sources?.length > 1);
     const actions = can('setlist.edit') ? h('div', { class: 'ch-row-actions' },
+      choices ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': `${t('chItemOptions')}: ${itemTitle(item)}`, title: t('chItemOptions'), onclick: safely(() => itemOptions(item, i)) }, icon('more')) : null,
       h('button', { type: 'button', class: 'icon-btn ch-up', 'data-btn': 'up', 'aria-label': t('chMoveUp'), title: t('chMoveUp'), disabled: i === 0, onclick: move(i, -1) }, icon('chevron-left')),
       h('button', { type: 'button', class: 'icon-btn ch-down', 'data-btn': 'down', 'aria-label': t('chMoveDown'), title: t('chMoveDown'), disabled: i === setlist.items.length - 1, onclick: move(i, 1) }, icon('chevron-left')),
       h('button', { type: 'button', class: 'icon-btn ch-del', 'aria-label': t('chRemove'), title: t('chRemove'), onclick: safely(async () => {
@@ -316,7 +343,9 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     return h('li', { class: 'ch-row' },
       h('span', { class: 'ch-num' }, num(i + 1)),
       h('div', { class: `ch-art ch-art-${item.kind === 'song' && item.org_song ? 'pasted' : item.kind}` }, icon(KIND_ICON[item.kind])),
-      h('div', { class: 'ch-row-main' }, h('span', { class: 'ch-row-title' }, itemTitle(item)), h('span', { class: 'ch-row-sub' }, sub)),
+      h('div', { class: 'ch-row-main' },
+        item.kind === 'song' && !item.missing ? h('a', { class: 'ch-row-title', href: songHref(org.id, item.song_id) }, itemTitle(item)) : h('span', { class: 'ch-row-title' }, itemTitle(item)),
+        h('span', { class: 'ch-row-sub' }, sub)),
       scriptSel, actions);
   }
 
@@ -359,7 +388,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     h('button', { type: 'button', class: 'ch-add', onclick: () => pickScripture((ref) => safely(() => add({ kind: 'scripture', usfm_ref: ref }))()) }, icon('library', 'icon ch-add-ic'), t('chAddScripture')),
     h('button', { type: 'button', class: 'ch-add', onclick: () => addTextSlide((text) => safely(() => add({ kind: 'text', text }))()) }, icon('queue', 'icon ch-add-ic'), t('chAddText')),
     h('button', { type: 'button', class: 'ch-add', onclick: safely(() => add({ kind: 'blank' }, t('chKindBlank'))) }, icon('nowplaying', 'icon ch-add-ic'), t('chAddBlank')),
-    can('song.edit') ? h('button', { type: 'button', class: 'ch-add ch-add-strong', onclick: () => pasteLyrics(org.id, (song) => add({ kind: 'song', song_id: song.id }, song.title)) }, icon('plus', 'icon ch-add-ic'), t('chPasteLyrics')) : null)
+    can('song.edit') ? h('button', { type: 'button', class: 'ch-add ch-add-strong', onclick: () => pasteLyrics(org, (song) => add({ kind: 'song', song_id: song.id }, song.title)) }, icon('plus', 'icon ch-add-ic'), t('chPasteLyrics')) : null)
     : h('p', { class: 'dim small ch-readonly' }, t('chReadOnly'));
 
   const editBtn = can('setlist.edit') ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: safely(async () => {
@@ -399,7 +428,7 @@ function churchSwitcher(orgs, org, onChurchChange) {
 }
 
 /** The cards under a church's setlists. */
-const churchCards = (org, app) => [hymnalCard(org, app), membersCard(org, app), settingsCard(org, app), activityCard(org)].filter(Boolean);
+const churchCards = (org, app) => [songsCard(org), hymnalCard(org, app), membersCard(org, app), settingsCard(org, app), activityCard(org)].filter(Boolean);
 
 /** The church's other setlists, with "New setlist" for leaders. */
 function setlistsCard({ org, setlists, current }) {
@@ -443,8 +472,7 @@ function noChurch(el, app) {
         if (!name.value.trim()) return;
         const org = await api.post('/api/orgs', { name: name.value.trim(), language: getSongLang() });
         rememberChurch(org.id);
-        const nav = document.getElementById('nav-church');
-        if (nav) nav.hidden = false;
+        showChurchNav(true);
         await app.refresh();
       })({ currentTarget: submit });
     });
@@ -625,8 +653,7 @@ export async function join(el, params, app) {
       }
       forgetSyncTargets();
       rememberChurch(joined.org_id);
-      const nav = document.getElementById('nav-church');
-      if (nav) nav.hidden = false;
+      showChurchNav(true);
       toast(t('chJoined', { name: joined.name }));
       // Replace this history entry, so the link's token doesn't stay in Back.
       location.replace('#/church');

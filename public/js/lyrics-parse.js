@@ -36,6 +36,9 @@ function readLabel(line) {
   return { kind, n: m[2] ? Number(toAscii(m[2])) : null, repeat: m[3] ? Math.min(4, Math.max(1, Number(m[3]))) : 1 };
 }
 
+/** Section labels in the order they are shown. */
+export const SECTION_ORDER = ['I', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'PC', 'C', 'C2', 'B', 'T', 'E'];
+
 /** parseLyrics(text) → { sections: [{ label, lines, needsReview? }], arrangement: ['V1', 'C', ...] } */
 export function parseLyrics(text) {
   const blocks = String(text ?? '')

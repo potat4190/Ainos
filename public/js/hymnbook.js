@@ -148,7 +148,7 @@ function hymnSections(d, language) {
   const pool = inLang.length ? inLang : d.sections;
   const byLabel = new Map();
   for (const s of [...pool].sort((a, b) => Number(!!a.org_id) - Number(!!b.org_id))) if (!byLabel.has(s.label)) byLabel.set(s.label, s);
-  const arr = d.arrangements.find((a) => !a.org_id) || d.arrangements[0];
+  const arr = d.arrangements.find((a) => !a.org_id) || d.arrangements.find((a) => a.name === 'Default') || d.arrangements[0];
   let order = (arr?.section_order || []).filter((l) => byLabel.has(l));
   if (!order.length) order = [...byLabel.keys()];
   return { byLabel, order };

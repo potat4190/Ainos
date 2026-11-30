@@ -136,6 +136,7 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
       removed++;
     }
 
+    const own = orgId === null ? { sql: 'org_id IS NULL', params: [] } : { sql: 'org_id = ?', params: [orgId] };
     const ids = hymns.map((h) => hymnSongId(hymnal.id, h.number));
     const have = new Set();
     for (let i = 0; i < ids.length; i += 500) {
@@ -146,8 +147,9 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
       const songId = hymnSongId(hymnal.id, h.number);
       if (have.has(songId)) {
         await t.run('UPDATE songs SET title = ?, artist = ?, language = ?, org_id = ?, updated_at = ? WHERE id = ?', [h.title, h.author, hymnal.language, orgId, now, songId]);
-        await t.run('DELETE FROM song_sections WHERE song_id = ?', [songId]);
-        await t.run('DELETE FROM song_arrangements WHERE song_id = ?', [songId]);
+        // The hymnal's own rows only: a church's lyrics and arrangements of its hymns stay.
+        await t.run(`DELETE FROM song_sections WHERE song_id = ? AND ${own.sql}`, [songId, ...own.params]);
+        await t.run(`DELETE FROM song_arrangements WHERE song_id = ? AND name = 'Default' AND ${own.sql}`, [songId, ...own.params]);
         updated++;
       } else {
         await t.run('INSERT INTO songs (id, title, artist, language, ccli_number, public_domain, org_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?)',

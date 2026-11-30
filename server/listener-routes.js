@@ -10,16 +10,15 @@ import { randomId } from './util.js';
 import { rateLimit } from './auth.js';
 import { importVideo, hideVideo, parseVideoUrl, isImportable, ImportError } from './youtube-import.js';
 import { SONG_LANGUAGES as LANGS, songLanguage } from './languages.js';
+import { SECTION_ORDER } from '../public/js/lyrics-parse.js';
 
 export { SONG_LANGUAGES as LANGS } from './languages.js';
 
-// Display order of section labels (songs.js SECTION_LABEL).
-const LABEL_ORDER = ['I', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'PC', 'C', 'C2', 'B', 'T', 'E'];
 // Tap-to-sync limits (spec 4.6): at most 400 timed lines, within the recording.
 const MAX_TIMINGS = 400;
 const MAX_RECORDING_MS = 2 * 3600 * 1000; // when the recording's length isn't known (curated videos)
 const bad = (message) => new HttpError(400, message, 'invalid_input');
-const labelRank = (l) => { const i = LABEL_ORDER.indexOf(l); return i < 0 ? LABEL_ORDER.length : i; };
+const labelRank = (l) => { const i = SECTION_ORDER.indexOf(l); return i < 0 ? SECTION_ORDER.length : i; };
 
 /** `?lang=` when it is a song language (en, ne), else null (all languages). */
 export function langParam(query) {
