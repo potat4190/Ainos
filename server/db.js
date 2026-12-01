@@ -92,12 +92,16 @@ CREATE INDEX IF NOT EXISTS playlists_owner ON playlists(owner_id);
 -- Positions are not declared unique here: SQLite checks uniqueness row by row
 -- during an UPDATE, which would reject reorders. Transactions run one at a
 -- time on SQLite (store.js), so two edits cannot pick the same position.
+-- An entry is a native track or a song's YouTube video (source_id), exactly one
+-- of them. A video that stops being available keeps its entry, which is not shown.
 CREATE TABLE IF NOT EXISTS playlist_tracks (
   id          INTEGER PRIMARY KEY,
   playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
-  track_id    TEXT NOT NULL REFERENCES tracks(id),
+  track_id    TEXT REFERENCES tracks(id),
+  source_id   TEXT REFERENCES song_sources(id) ON DELETE CASCADE,
   position    INTEGER NOT NULL,
-  added_at    INTEGER NOT NULL
+  added_at    INTEGER NOT NULL,
+  CHECK ((track_id IS NULL) <> (source_id IS NULL))
 );
 CREATE INDEX IF NOT EXISTS playlist_tracks_pos ON playlist_tracks(playlist_id, position);
 
@@ -107,6 +111,15 @@ CREATE TABLE IF NOT EXISTS liked_tracks (
   added_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, track_id)
 );
+
+-- YouTube videos in Liked Songs (native tracks are in liked_tracks).
+CREATE TABLE IF NOT EXISTS liked_sources (
+  user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source_id TEXT NOT NULL REFERENCES song_sources(id) ON DELETE CASCADE,
+  added_at  INTEGER NOT NULL,
+  PRIMARY KEY (user_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS liked_sources_source ON liked_sources(source_id);
 
 CREATE TABLE IF NOT EXISTS followed_artists (
   user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -454,6 +467,25 @@ function migrate(db) {
   if (!columns(db, 'orgs').includes('hymnal_id')) db.exec('ALTER TABLE orgs ADD COLUMN hymnal_id TEXT');
   for (const c of ['credit', 'license', 'license_url']) if (!columns(db, 'hymnals').includes(c)) db.exec(`ALTER TABLE hymnals ADD COLUMN ${c} TEXT`);
   if (!columns(db, 'setlist_items').includes('script')) db.exec("ALTER TABLE setlist_items ADD COLUMN script TEXT CHECK (script IN ('devanagari', 'roman', 'both'))");
+  // Playlists hold YouTube videos too. track_id was NOT NULL, so the table is
+  // made again (SQLite can't drop that); entries keep their ids and positions.
+  if (!columns(db, 'playlist_tracks').includes('source_id')) {
+    tx(db, () => db.exec(`
+      CREATE TABLE playlist_tracks_new (
+        id          INTEGER PRIMARY KEY,
+        playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+        track_id    TEXT REFERENCES tracks(id),
+        source_id   TEXT REFERENCES song_sources(id) ON DELETE CASCADE,
+        position    INTEGER NOT NULL,
+        added_at    INTEGER NOT NULL,
+        CHECK ((track_id IS NULL) <> (source_id IS NULL))
+      );
+      INSERT INTO playlist_tracks_new (id, playlist_id, track_id, position, added_at) SELECT id, playlist_id, track_id, position, added_at FROM playlist_tracks;
+      DROP TABLE playlist_tracks;
+      ALTER TABLE playlist_tracks_new RENAME TO playlist_tracks;
+      CREATE INDEX playlist_tracks_pos ON playlist_tracks(playlist_id, position);`));
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS playlist_tracks_source ON playlist_tracks(source_id)');
   migrateSongLanguages(db);
 }
 

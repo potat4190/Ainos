@@ -58,7 +58,8 @@ export function cachedTrack(id) {
 /**
  * An official YouTube video (a song source) as a player item: Ainos's song
  * record, with the video in `youtube`. Its id, "yt:<source id>", travels in
- * the queue and over Connect like a track id.
+ * the queue, in playlists and Liked Songs, and over Connect like a track id.
+ * The server makes the same shape (videoDto in server/catalog.js).
  */
 export function youtubeTrack(song, source) {
   const y = source.youtube;
@@ -70,18 +71,10 @@ export function youtubeTrack(song, source) {
 
 export async function tracksByIds(ids) {
   const missing = [...new Set(ids)].filter((id) => !trackCache.has(id));
-  const videos = missing.filter((id) => id.startsWith('yt:'));
-  const native = missing.filter((id) => !id.startsWith('yt:'));
-  for (let i = 0; i < native.length; i += 100) {
-    const { tracks } = await api.get(`/api/tracks?ids=${native.slice(i, i + 100).map(encodeURIComponent).join(',')}`);
+  // A video no longer available just drops out, like a track the server no longer knows.
+  for (let i = 0; i < missing.length; i += 100) {
+    const { tracks } = await api.get(`/api/tracks?ids=${missing.slice(i, i + 100).map(encodeURIComponent).join(',')}`);
     rememberTracks(tracks);
   }
-  // A video no longer available just drops out, like a track the server no longer knows.
-  await Promise.all(videos.map(async (id) => {
-    try {
-      const { song, source } = await api.get(`/api/sources/${encodeURIComponent(id.slice(3))}`);
-      if (source?.youtube) rememberTracks([youtubeTrack(song, source)]);
-    } catch { /* gone */ }
-  }));
   return ids.map((id) => trackCache.get(id)).filter(Boolean);
 }

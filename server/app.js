@@ -9,7 +9,7 @@ import {
   hashPassword, verifyPassword, validateCredentials, createSession, destroySession, purgeExpiredSessions, sessionCookie, clearCookie,
   userFromRequest, liveSessions, rateLimiter, rateLimit, purgeRateLimits, signMediaPath, verifyMediaSignature,
 } from './auth.js';
-import { Catalog } from './catalog.js';
+import { Catalog, videoSourceId } from './catalog.js';
 import { Recommender } from './recommend.js';
 import { EventPipeline, STREAM_THRESHOLD_MS } from './events.js';
 import { ConnectHub } from './connect.js';
@@ -461,9 +461,10 @@ export async function createApp({
   }));
   r.get('/api/genres/:name', auth(async ({ res, params }) => sendJson(res, 200, await catalog.genre(params.name))));
 
-  r.get('/api/tracks', auth(async ({ res, query }) => {
+  // Tracks by id, and songs' YouTube videos by "yt:<source id>".
+  r.get('/api/tracks', auth(async ({ res, query, user }) => {
     const ids = (query.get('ids') || '').split(',').filter(Boolean).slice(0, 100);
-    sendJson(res, 200, { tracks: await catalog.tracksByIds(ids) });
+    sendJson(res, 200, { tracks: await catalog.itemsByIds(ids, ids.some(videoSourceId) ? await memberOrgIds(store, user) : []) });
   }));
   r.get('/api/tracks/:id', auth(async ({ res, params }) => {
     const t = await catalog.track(params.id);
@@ -512,36 +513,48 @@ export async function createApp({
   }));
 
   r.get('/api/playlists/:id', auth(async ({ res, params, user }) => {
-    const p = await catalog.playlist(params.id);
+    const p = await catalog.playlist(params.id, await memberOrgIds(store, user));
     if (!p || (!p.is_public && p.owner.id !== user.id)) throw new HttpError(404, 'Playlist not found');
     sendJson(res, 200, { ...p, is_owner: p.owner.id === user.id });
   }));
 
   // ---------------- library ----------------
   r.get('/api/me/library', auth(async ({ res, user }) => {
-    const [liked, followRows, playlists] = await Promise.all([
+    const [liked, likedVideos, followRows, playlists] = await Promise.all([
       store.get('SELECT COUNT(*) AS n FROM liked_tracks WHERE user_id = ?', [user.id]),
+      memberOrgIds(store, user).then((orgIds) => catalog.likedVideoCount(user.id, orgIds)),
       store.all('SELECT artist_id FROM followed_artists WHERE user_id = ? ORDER BY added_at DESC', [user.id]),
       catalog.userPlaylists(user.id),
     ]);
-    sendJson(res, 200, { liked_count: liked.n, playlists, artists: await catalog.artistsByIds(followRows.map((x) => x.artist_id)) });
+    sendJson(res, 200, { liked_count: liked.n + likedVideos, playlists, artists: await catalog.artistsByIds(followRows.map((x) => x.artist_id)) });
   }));
 
   r.get('/api/me/liked', auth(async ({ res, user }) => {
-    const rows = await store.all('SELECT track_id, added_at FROM liked_tracks WHERE user_id = ? ORDER BY added_at DESC, track_id', [user.id]);
-    const addedAt = new Map(rows.map((x) => [x.track_id, x.added_at]));
-    sendJson(res, 200, { tracks: (await catalog.tracksByIds(rows.map((x) => x.track_id))).map((t) => ({ ...t, added_at: addedAt.get(t.id) })) });
+    sendJson(res, 200, { tracks: await catalog.liked(user.id, await memberOrgIds(store, user)) });
   }));
   r.get('/api/me/liked/ids', auth(async ({ res, user }) => {
-    sendJson(res, 200, { ids: (await store.all('SELECT track_id FROM liked_tracks WHERE user_id = ?', [user.id])).map((x) => x.track_id) });
+    const [tracks, videos] = await Promise.all([
+      store.all('SELECT track_id FROM liked_tracks WHERE user_id = ?', [user.id]),
+      store.all('SELECT source_id FROM liked_sources WHERE user_id = ?', [user.id]),
+    ]);
+    sendJson(res, 200, { ids: [...tracks.map((x) => x.track_id), ...videos.map((x) => `yt:${x.source_id}`)] });
   }));
+  // The id is a track's, or "yt:<source id>" for a song's YouTube video.
   r.put('/api/me/liked/:id', auth(async ({ res, user, params }) => {
+    const sourceId = videoSourceId(params.id);
+    if (sourceId) {
+      if (!(await catalog.videosByIds([sourceId], await memberOrgIds(store, user))).length) throw new HttpError(404, 'Video not found');
+      await store.run('INSERT INTO liked_sources (user_id, source_id, added_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [user.id, sourceId, Date.now()]);
+      return sendJson(res, 200, { ok: true });
+    }
     if (!(await store.get('SELECT 1 AS x FROM tracks WHERE id = ?', [params.id]))) throw new HttpError(404, 'Track not found');
     await store.run('INSERT INTO liked_tracks (user_id, track_id, added_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [user.id, params.id, Date.now()]);
     sendJson(res, 200, { ok: true });
   }));
   r.delete('/api/me/liked/:id', auth(async ({ res, user, params }) => {
-    await store.run('DELETE FROM liked_tracks WHERE user_id = ? AND track_id = ?', [user.id, params.id]);
+    const sourceId = videoSourceId(params.id);
+    if (sourceId) await store.run('DELETE FROM liked_sources WHERE user_id = ? AND source_id = ?', [user.id, sourceId]);
+    else await store.run('DELETE FROM liked_tracks WHERE user_id = ? AND track_id = ?', [user.id, params.id]);
     sendJson(res, 200, { ok: true });
   }));
 
@@ -604,13 +617,14 @@ export async function createApp({
     const id = randomId();
     const colors = ['#3d5a80', '#7b2d8b', '#2a7f62', '#b5543c', '#5b4bdb', '#8a6d1f'];
     const now = Date.now();
+    const orgIds = await memberOrgIds(store, user);
     await store.tx(async (t) => {
       await t.run('INSERT INTO playlists (id, owner_id, name, description, color, is_public, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         [id, user.id, name, cleanName(body.description, 300), colors[count % colors.length], body.is_public && !isDemo(user) ? 1 : 0, now, now]);
-      if (Array.isArray(body.track_ids)) await addTracks(t, id, body.track_ids);
+      if (Array.isArray(body.track_ids)) await addTracks(t, id, body.track_ids, orgIds);
       await syncPlaylistSearch(t, id); // a playlist created public must be searchable right away
     });
-    sendJson(res, 201, await catalog.playlist(id));
+    sendJson(res, 201, await catalog.playlist(id, orgIds));
   }));
 
   r.patch('/api/playlists/:id', auth(async ({ req, res, user, params }) => {
@@ -633,7 +647,7 @@ export async function createApp({
       await t.run(`UPDATE playlists SET ${sets.join(', ')} WHERE id = ?`, [...vals, params.id]);
       await syncPlaylistSearch(t, params.id);
     });
-    sendJson(res, 200, await catalog.playlist(params.id));
+    sendJson(res, 200, await catalog.playlist(params.id, await memberOrgIds(store, user)));
   }));
 
   r.delete('/api/playlists/:id', auth(async ({ res, user, params }) => {
@@ -645,16 +659,20 @@ export async function createApp({
     sendJson(res, 200, { ok: true });
   }));
 
-  async function addTracks(t, playlistId, ids) {
+  /** Add tracks and YouTube videos ("yt:<source id>") at the end; ids that don't exist, or aren't this user's to see, are skipped. */
+  async function addTracks(t, playlistId, ids, orgIds) {
     const wanted = ids.filter((x) => typeof x === 'string').slice(0, 200);
     if (!wanted.length) return 0;
-    const exists = new Set((await t.all(`SELECT id FROM tracks WHERE id IN (${inList([...new Set(wanted)])})`, [...new Set(wanted)])).map((x) => x.id));
+    const unique = [...new Set(wanted)];
+    const trackIds = unique.filter((id) => !videoSourceId(id));
+    const exists = new Set(trackIds.length ? (await t.all(`SELECT id FROM tracks WHERE id IN (${inList(trackIds)})`, trackIds)).map((x) => x.id) : []);
+    for (const v of await catalog.videosByIds(unique.map(videoSourceId).filter(Boolean), orgIds, t)) exists.add(v.id);
     const valid = wanted.filter((id) => exists.has(id));
     if (!valid.length) return 0;
     const start = (await t.get('SELECT COALESCE(MAX(position) + 1, 0) AS p FROM playlist_tracks WHERE playlist_id = ?', [playlistId])).p;
     const now = Date.now();
-    await t.run(`INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES ${valid.map(() => '(?, ?, ?, ?)').join(', ')}`,
-      valid.flatMap((id, i) => [playlistId, id, start + i, now]));
+    await t.run(`INSERT INTO playlist_tracks (playlist_id, track_id, source_id, position, added_at) VALUES ${valid.map(() => '(?, ?, ?, ?, ?)').join(', ')}`,
+      valid.flatMap((id, i) => [playlistId, videoSourceId(id) ? null : id, videoSourceId(id), start + i, now]));
     return valid.length;
   }
 
@@ -678,9 +696,10 @@ export async function createApp({
     await ownPlaylist(user, params.id);
     const { track_ids } = await readJson(req);
     if (!Array.isArray(track_ids) || !track_ids.length) throw new HttpError(400, 'track_ids required');
+    const orgIds = await memberOrgIds(store, user);
     const added = await store.tx(async (t) => {
       await touch(t, params.id);
-      return addTracks(t, params.id, track_ids);
+      return addTracks(t, params.id, track_ids, orgIds);
     });
     sendJson(res, 200, { added });
   }));
@@ -706,13 +725,15 @@ export async function createApp({
     const { from, to } = await readJson(req);
     await store.tx(async (t) => {
       await touch(t, params.id);
-      const rows = (await t.all('SELECT id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position, id', [params.id])).map((x) => x.id);
-      if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= rows.length || to >= rows.length) throw new HttpError(400, 'Bad positions');
-      const [moved] = rows.splice(from, 1);
-      rows.splice(to, 0, moved);
-      await setPositions(t, params.id, rows);
+      // Positions as the playlist shows them: there is a gap where a video's song was deleted.
+      const rows = await t.all('SELECT id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position, id', [params.id]);
+      const [i, j] = [from, to].map((p) => rows.findIndex((x) => x.position === p));
+      if (i < 0 || j < 0) throw new HttpError(400, 'Bad positions');
+      const [moved] = rows.splice(i, 1);
+      rows.splice(j, 0, moved);
+      await setPositions(t, params.id, rows.map((x) => x.id));
     });
-    sendJson(res, 200, await catalog.playlist(params.id));
+    sendJson(res, 200, await catalog.playlist(params.id, await memberOrgIds(store, user)));
   }));
 
   // ---------------- events ----------------

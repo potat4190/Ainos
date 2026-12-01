@@ -581,6 +581,52 @@ test('search by words, Scripture, theme and hymn number, and deleting a church, 
   await pg.connectTo('owner');
 });
 
+test('YouTube songs in playlists and Liked Songs, on an existing database, as the app role', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  // A database from before: playlists of tracks only, and no liked_sources.
+  await pg.db.exec('DROP TABLE liked_sources; ALTER TABLE playlist_tracks DROP COLUMN source_id; ALTER TABLE playlist_tracks ALTER COLUMN track_id SET NOT NULL');
+  const uid = Number((await rows(pg, "INSERT INTO users (username, display_name, created_at) VALUES ('jubal', 'Jubal', 0) RETURNING id"))[0].id);
+  const [a, b] = (await rows(pg, 'SELECT id FROM tracks ORDER BY id LIMIT 2')).map((r) => r.id);
+  await pg.db.query("INSERT INTO playlists (id, owner_id, name, description, color, is_public, created_at, updated_at) VALUES ('p9', $1, 'Harp', '', '#000000', 1, 0, 0)", [uid]);
+  await pg.db.query("INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES ('p9', $1, 0, 5), ('p9', $2, 1, 5)", [a, b]);
+  const all = () => rows(pg, 'SELECT id, playlist_id, track_id, position, added_at FROM playlist_tracks ORDER BY id');
+  const before = await all();
+  await seed(pg, full); // a deploy applies the schema
+  await pg.connectTo('owner');
+  await pg.db.exec(SCHEMA); // and again
+  assert.deepEqual(await all(), before, 'every entry keeps its id, track and position');
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM playlist_tracks WHERE source_id IS NOT NULL'), 0);
+
+  await pg.connectTo('app');
+  const catalog = new Catalog(pgStore(pg));
+  const source = (await rows(pg, "SELECT id FROM song_sources WHERE source = 'youtube' AND available = 1 ORDER BY id LIMIT 1"))[0].id;
+  await pg.db.query("INSERT INTO playlist_tracks (playlist_id, source_id, position, added_at) VALUES ('p9', $1, 2, 6)", [source]);
+  await pg.db.query('INSERT INTO liked_sources (user_id, source_id, added_at) VALUES ($1, $2, 2)', [uid, source]);
+  await pg.db.query('INSERT INTO liked_tracks (user_id, track_id, added_at) VALUES ($1, $2, 3)', [uid, a]);
+  const yt = `yt:${source}`;
+  const p = await catalog.playlist('p9', []);
+  assert.deepEqual(p.tracks.map((x) => [x.id, x.position]), [[a, 0], [b, 1], [yt, 2]]);
+  assert.ok(p.tracks[2].youtube.videoId && Number.isInteger(p.tracks[2].duration_ms));
+  assert.ok(p.covers.length > 0);
+  assert.deepEqual((await catalog.liked(uid, ['some-church'])).map((x) => [x.id, x.added_at]), [[a, 3], [yt, 2]]);
+  assert.equal(await catalog.likedVideoCount(uid, []), 1);
+  assert.deepEqual((await catalog.itemsByIds([yt, b, 'yt:nope'], [])).map((x) => x.id), [yt, b]);
+  for (const bad of ['NULL, NULL', `'${a}', '${source}'`]) {
+    await assert.rejects(pg.db.exec(`INSERT INTO playlist_tracks (playlist_id, track_id, source_id, position, added_at) VALUES ('p9', ${bad}, 3, 6)`), /playlist_tracks_one_source/);
+  }
+  await assert.rejects(pg.db.exec("INSERT INTO liked_sources (user_id, source_id, added_at) VALUES (1, 'nope', 0)"), /foreign key/);
+
+  // Its song goes: so do its entries. Editorial playlists still sync.
+  await pg.connectTo('owner');
+  await pg.db.query('DELETE FROM songs WHERE id = (SELECT song_id FROM song_sources WHERE id = $1)', [source]);
+  assert.deepEqual((await catalog.playlist('p9', [])).tracks.map((x) => x.id), [a, b]);
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM liked_sources'), 0);
+  await seed(pg, full);
+  await pg.connectTo('owner');
+});
+
 test('a generated file that lost a table’s rows does not wipe the lyrics', { skip: SKIP }, async () => {
   const pg = await newDatabase();
   await seed(pg, full);

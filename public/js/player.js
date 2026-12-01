@@ -496,7 +496,12 @@ export class Player extends EventTarget {
   }
 
   async previous() {
-    if (this.yt) return this.seek(0);
+    if (this.yt) {
+      if (this.yt.ctrl.currentMs() > 3000 || this.index <= 0 || !this.#videoContext()) return this.seek(0);
+      this.stopYouTube({ silent: true, reason: 'backbtn' });
+      this.index--;
+      return this.startTrack(this.trackAt(this.index), { reason: 'backbtn' });
+    }
     if (this.isRemote) return this.connect.command({ type: 'previous' });
     if (this.positionMs > 3000 || this.index <= 0) return this.seek(0);
     this.#endSession('backbtn');
@@ -763,14 +768,20 @@ export class Player extends EventTarget {
     if (!silent) { this.#changed(); this.reportState(true); }
   }
 
+  /** The list the video is being played from (a playlist, Liked Songs), or null when it was picked or queued by itself. */
+  #videoContext() {
+    return this.context && this.trackAt(this.index)?.id === this.yt.track.id ? this.context : null;
+  }
+
   /** What the UI should show, whether playback is local or on another device. */
   view() {
     if (this.yt) {
       const y = this.yt;
+      const ctx = this.#videoContext();
       return {
         remote: false, youtube: true, track: y.track, isPlaying: y.playing, problem: y.problem, positionMs: y.ctrl.currentMs(),
         durationMs: y.ctrl.durationMs() || y.track.duration_ms || 0, bufferedMs: 0,
-        shuffle: this.shuffle, repeat: this.repeat, volume: this.settings.volume, muted: this.settings.muted, contextUri: null, contextTitle: null,
+        shuffle: this.shuffle, repeat: this.repeat, volume: this.settings.volume, muted: this.settings.muted, contextUri: ctx?.uri || null, contextTitle: ctx?.title || null,
       };
     }
     if (this.isRemote) {
@@ -832,8 +843,10 @@ export class Player extends EventTarget {
     if (!tracks.length) return;
     this.context = { uri: state.context?.uri || null, title: state.context?.title || '', tracks };
     const n = tracks.length;
-    this.order = Array.isArray(state.order) && state.order.length === n ? state.order : [...Array(n).keys()];
-    this.index = Math.min(Math.max(0, state.index || 0), n - 1);
+    // A video taken down since is missing from the list: the places in state no longer fit, so find the song itself.
+    const whole = n === ids.length && Array.isArray(state.order) && state.order.length === n;
+    this.order = whole ? state.order : [...Array(n).keys()];
+    this.index = whole ? Math.min(Math.max(0, state.index || 0), n - 1) : Math.max(0, tracks.findIndex((x) => x.id === state.track_id));
     this.userQueue = state.user_queue?.length ? await tracksByIds(state.user_queue) : [];
     this.shuffle = !!state.shuffle;
     this.repeat = state.repeat || 'off';

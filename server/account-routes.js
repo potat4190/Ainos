@@ -105,7 +105,7 @@ export async function deleteAccount(t, userId) {
     await t.run(`UPDATE ${table} SET created_by = NULL WHERE created_by = ?`, [userId]);
   }
   await t.run('UPDATE orgs SET created_by = 0 WHERE created_by = ?', [userId]); // NOT NULL
-  for (const table of ['sessions', 'liked_tracks', 'followed_artists', 'streams', 'generated_playlists', 'user_settings']) {
+  for (const table of ['sessions', 'liked_tracks', 'liked_sources', 'followed_artists', 'streams', 'generated_playlists', 'user_settings']) {
     await t.run(`DELETE FROM ${table} WHERE user_id = ?`, [userId]);
   }
   await t.run('DELETE FROM rate_limits WHERE key LIKE ? OR key LIKE ?', [`user:${userId}:%`, `scripture:user:${userId}/%`]);

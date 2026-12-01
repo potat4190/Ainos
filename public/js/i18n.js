@@ -257,6 +257,7 @@ export const STRINGS = {
     goToRadio: 'Go to song radio',
     goToArtist: 'Go to artist',
     goToAlbum: 'Go to album',
+    goToSong: 'Go to song',
     addToPlaylist: 'Add to playlist',
     newPlaylist: 'New playlist',
     removeFromLiked: 'Remove from your Liked Songs',
