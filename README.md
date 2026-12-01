@@ -5,7 +5,10 @@ A Christian faith-based music streaming app dedicated to Christian worship, prai
 ## Key Features
 
 - **Christian Worship & Devotional Focus**: Every artist, album, and track in the catalog is curated around Christian worship, sanctuary devotion, and praise.
-- **Multi-Language Selector & Recommendations**: Switch seamlessly between **English (`en`)**, **Hindi (`hi`)**, **Nepali (`ne`)**, **Chinese (`zh`)**, **Japanese (`ja`)**, and **Spanish (`es`)** from the top bar or Settings. Switching languages immediately translates the UI text and updates Home recommendations, Discover Weekly, Daily Worship Mixes, Popular Worship Songs, and Praise Radio to recommend Christian songs in that language.
+- **English and Nepali songs**: Pick your song language (**English** or **नेपाली Nepali**) from the top bar or Settings. It changes Home recommendations, Discover Weekly, Daily Worship Mixes, Popular Worship Songs, Praise Radio and which lyrics show first; songs with both get a lyrics switch. The interface itself stays in English.
+- **Search that knows songs**: by title or artist, a line of the words, a passage ("psalm 23", "भजनसंग्रह २३"), a theme ("grace") or a hymn number. A song Ainos doesn't have is looked up on YouTube and kept (needs `YOUTUBE_API_KEY`).
+- **Hymnbook**: numbered hymnals whose owner gave permission, in Devanagari, Roman letters or both (none ship with Ainos; see *Adding a hymnal*).
+- **Churches**: a church keeps its own songs, words and arrangements, builds setlists of songs, hymns, Scripture and announcements, presents them (on this screen, or a second window with a presenter view) following the music or by hand, and times lyrics by tapping. Members join by invite link as admins, leaders, operators or members, and admins can read who changed what.
 - **Unified All-Access Worship Plan**: No Free vs. Premium tier restrictions — every worshipper gets the single All-Access plan with **High (353 kbps lossless-grade PCM)** streaming quality, **unlimited skips**, **offline sanctuary downloads**, and **multi-device Connect** unlocked out of the box.
 
 **How the streaming architecture works, with evidence:** [`docs/HOW-SPOTIFY-WORKS.md`](docs/HOW-SPOTIFY-WORKS.md). You can also read it inside the app under *Under the hood → Read the full evidence report*.
@@ -28,9 +31,9 @@ Because the account is shared, visitors can see each other's changes until the n
 
 | Command | What it does |
 |---|---|
-| `npm start` | Start the server (`PORT`, `HOST` env vars; default `127.0.0.1:4321`; `TRUST_PROXY=1` behind an HTTPS proxy or tunnel) |
+| `npm start` | Start the server (`PORT`, `HOST` env vars; default `127.0.0.1:4321`; `AINOS_DATA` for another data folder; `TRUST_PROXY=1` behind an HTTPS proxy or tunnel) |
 | `npm run dev` | Same, restarting on file changes |
-| `npm run setup` | Regenerate the catalog from scratch (wipes `data/`) |
+| `npm run setup` | Regenerate the catalog from scratch (wipes `data/`'s database, media, art and events; with `AINOS_DATA` set, that folder's instead) |
 | `npm test` | Automated test suite: streaming, auth, events, playlists, search, multi-language recommendations, Connect, loudness meter, security, and the Postgres schema and catalog sync (after `npm install`) |
 
 To use Connect from your phone, start with `HOST=0.0.0.0 npm start` (PowerShell: `$env:HOST="0.0.0.0"; npm start`), open the printed network address, and log in with the same account.
@@ -54,13 +57,30 @@ Environment variables on Vercel:
 | `DATABASE_MIGRATION_URL` | Optional, build only: a connection as the tables' owner. When set, the build applies `schema.pg.sql` before checking it. |
 | `AINOS_SECRET_PREVIOUS` | Only while rotating `AINOS_SECRET`: the old value, still accepted for media URLs (see *Rotating secrets*). |
 | `YOUVERSION_APP_KEY` | Optional. YouVersion Platform App Key for Scripture text in the listener's Bible version. Without it, Scripture falls back to public-domain text (English: World English Bible; other languages: the reference alone). |
-| `ADMIN_USER_IDS` | Optional. Comma-separated user ids of catalog admins, who may edit a song's Scripture references. Find yours at `/api/me` (`id`) while signed in; Preview and Production have different ids. Demo accounts are never admins. |
+| `ADMIN_USER_IDS` | Optional. Comma-separated user ids of catalog admins, who get *Catalog tools* on song and hymn pages and in Settings: add or take out a YouTube video, add a song by its video, edit a song's Scripture. Find yours at `/api/me` (`id`) while signed in; Preview and Production have different ids. Demo accounts are never admins. |
 | `YOUTUBE_API_KEY` | Used from Phase 3, optional. YouTube Data API v3 key, restricted in Google Cloud to that API only. Without it, search shows only the local index. |
 | `CRON_SECRET` | Used from Phase 3. A long random string; Vercel sends it to cron routes, which refuse requests without it. |
 | `YOUTUBE_DAILY_SEARCH_CAP` | Used from Phase 3, optional. Live YouTube searches allowed per day (default 80; YouTube's default quota is 100). |
 | `UPLOAD_BUCKET` | Used from Phase 7 (not started). Private Supabase Storage bucket for verified uploads. |
 
 Keys stay on the server: none is read from `public/`, put in HTML, logged or returned by the API.
+
+### Adding a hymnal (the hymnbook)
+
+The app ships with no hymnal. Once a hymnal's publisher has given permission, load it from a JSON file (format at the top of `server/hymnal-import.js`; `test/fixtures/hymnal-sample.json` is a made-up example):
+
+```
+node scripts/import-hymnal.js nepali-hymnal.json --check   # read and check only
+node scripts/import-hymnal.js nepali-hymnal.json           # write to data/ainos.db (or AINOS_DATA)
+node scripts/import-hymnal.js nepali-hymnal.json --org <churchId>   # one church's own hymnal
+node scripts/import-hymnal.js --remove <hymnalId>          # take it down, with its songs
+node scripts/link-hymns.js <hymnalId> links.txt --check    # "12, https://youtu.be/…" lines: look the videos up, write nothing
+node scripts/link-hymns.js <hymnalId> links.txt            # give the hymns their Listen button (needs YOUTUBE_API_KEY)
+```
+
+With `DATABASE_URL` set these scripts use that Postgres database: they name it first, and write to it only with `--yes`.
+
+The file's `permission` note (who granted it, when, any terms) is required; the hymnal is shown only while it is set. So is its `credit`, the attribution shown on the hymnbook and on every hymn's title slide (e.g. the publisher and "text unchanged"); `license` (e.g. `CC BY-NC-ND 4.0`) and an `https://` `license_url` are optional and show beside it. With `DATABASE_URL` set the script writes to that Postgres database instead. Importing the same file again updates the hymnal in place (hymn numbers keep their song ids). A hymn's recording for "Listen to this hymn" is a YouTube source on its song: a catalog admin adds one with *Add a YouTube video* on the hymn's page (`POST /api/admin/youtube/import` with `{ "url": "<YouTube link>", "song_id": "<the hymn's song id>" }`).
 
 ### Rotating secrets
 
@@ -78,7 +98,7 @@ Running `npm start` with `DATABASE_URL` set uses that database instead of SQLite
 
 ## What to try
 
-1. **Switch languages** using the language selector in the top bar (**English**, **हिन्दी (Hindi)**, **नेपाली (Nepali)**, **中文 (Chinese)**, **日本語 (Japanese)**, **Español (Spanish)**). Watch the interface localize and the Home screen recommend Christian worship songs in the selected language.
+1. **Switch song language** with the selector in the top bar (**English** or **नेपाली (Nepali)**). The Home screen recommends worship songs in that language.
 2. **Play anything** and open the *Now playing* panel (right). It shows the quality (up to High 353 kbps), the track's measured loudness and the gain applied, the start latency, and a countdown to when the play counts as a stream.
 3. **Let a track run into its last 30 seconds.** The next track preloads on a second audio deck. Under the hood shows the prefetched start latency (a few ms) next to the cold start (tens of ms).
    With **Settings → Crossfade** on (2–12 s), the next song starts early on that second deck and the two fade across on an equal-power curve; pausing, seeking or skipping cuts the fade.
@@ -114,7 +134,7 @@ api/index.js     Vercel Function for /api/*
 middleware.js    Vercel middleware: signature check for /media/
 public/
   index.html, css/app.css
-  js/i18n.js     translations & localization helpers (en, hi, ne, zh, ja, es)
+  js/i18n.js     UI strings (English) and the song language (en, ne)
   js/player.js   playback engine: two decks, prefetch, normalization, queue, events
   js/connect.js  device identity + push channel
   js/views.js    pages; js/app.js shell, router, panels; js/ui.js DOM helpers
@@ -123,6 +143,6 @@ docs/HOW-SPOTIFY-WORKS.md   the evidence report
 test/            node:test suites
 ```
 
-**About the music.** The catalog has 33 original worship & devotional tracks across 8 artists, plus 8 public-domain hymns (Amazing Grace, Be Thou My Vision, It Is Well with My Soul and others) whose original tunes are synthesized from note data in `scripts/hymns.js`, each with its sources and lyrics. The original tracks span English, Hindi, Nepali, Chinese, Japanese, and Spanish, synthesized from code at setup time. That keeps the app free of copyrighted audio and external dependencies. Masters are mixed at deliberately different loudness levels (−9 to −19 LUFS), so normalization has something to fix. To use your own audio, add rows to `tracks`/`track_files` pointing at 16-bit PCM WAV files at `data/media/high/<track id>.wav` and `data/media/low/<track id>.wav`.
+**About the music.** The catalog has 33 original worship & devotional tracks across 8 artists, plus 8 public-domain hymns (Amazing Grace, Be Thou My Vision, It Is Well with My Soul and others) whose original tunes are synthesized from note data in `scripts/hymns.js`, each with its sources and lyrics. The original tracks are in English and Nepali, synthesized from code at setup time. That keeps the app free of copyrighted audio and external dependencies. Masters are mixed at deliberately different loudness levels (−9 to −19 LUFS), so normalization has something to fix. To use your own audio, add rows to `tracks`/`track_files` pointing at 16-bit PCM WAV files at `data/media/high/<track id>.wav` and `data/media/low/<track id>.wav`.
 
 **Scale caveats.** In-process recommendations and SSE fan-out are right for one machine. At global scale each piece becomes a service: a CDN for media, Pub/Sub plus Dataflow for events, Voyager/Annoy indexes for nearest-neighbour search, and a stateful connect-state service. The evidence report covers where Ainos deliberately differs.

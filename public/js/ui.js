@@ -104,8 +104,16 @@ export function likedArt(cls = 'art') {
 }
 
 // ---------- toasts ----------
+/** Where a toast shows: in the open dialog, if there is one (the page behind it is covered), else in the page. */
+function toastRoot() {
+  const dlg = [...document.querySelectorAll('dialog[open]')].at(-1);
+  if (!dlg) return document.getElementById('toasts');
+  let root = dlg.querySelector(':scope > .toasts');
+  if (!root) dlg.append(root = h('div', { class: 'toasts', 'aria-live': 'polite' }));
+  return root;
+}
 export function toast(message, { error = false, ms = error ? 6000 : 2800 } = {}) {
-  const root = document.getElementById('toasts');
+  const root = toastRoot();
   const t = h('div', { class: `toast${error ? ' error' : ''}`, role: error ? 'alert' : 'status' }, message);
   root.append(t);
   setTimeout(() => t.remove(), ms);
@@ -202,6 +210,69 @@ export function promptDialog({ title, fields, submitLabel = t('save') }) {
     dlg.addEventListener('close', () => { dlg.remove(); resolve(result); });
     dlg.showModal();
     Object.values(inputs)[0]?.select();
+  });
+}
+
+/**
+ * A form in a modal dialog that stays open until it works: onSubmit(values) may
+ * throw, and the error shows inside the dialog, next to what was typed.
+ * Resolves to what onSubmit returned (or the values), or null if cancelled.
+ * A field is { name, label, type (text, password, textarea, select), value,
+ * options, max, min, required, autocomplete, placeholder, help, lang }; a
+ * password is never trimmed.
+ */
+export function formDialog({ title, intro, fields = [], submitLabel = t('save'), danger = false, wide = false, onSubmit }) {
+  return new Promise((resolve) => {
+    const inputs = {};
+    const error = h('p', { class: 'form-error', role: 'alert' });
+    const rows = fields.map((f) => {
+      const common = { name: f.name, required: f.required, lang: f.lang };
+      const text = { ...common, maxlength: f.max || 100, minlength: f.min, placeholder: f.placeholder, autocomplete: f.autocomplete || 'off' };
+      let input;
+      if (f.type === 'select') input = h('select', common, f.options.map(([v, label]) => h('option', { value: v, selected: String(v) === String(f.value ?? '') }, label)));
+      else if (f.type === 'textarea') input = h('textarea', { ...text, rows: f.rows });
+      else input = h('input', { ...text, type: f.type || 'text' });
+      if (f.type !== 'select') input.value = f.value ?? '';
+      inputs[f.name] = input;
+      const help = f.help ? h('span', { class: 'muted small field-help', id: `fd-${f.name}-help` }, f.help) : null;
+      if (help) input.setAttribute('aria-describedby', help.id);
+      return h('label', { class: 'field' }, f.label, input, help);
+    });
+    const cancel = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, t('cancel'));
+    const submit = h('button', { type: 'submit', class: `btn btn-sm ${danger ? 'btn-danger' : 'btn-primary'}` }, submitLabel);
+    const form = h('form', {}, h('h2', {}, title), intro ? h('p', { class: 'muted small dialog-intro' }, intro) : null, rows, error,
+      h('div', { class: 'dialog-actions' }, cancel, submit));
+    const dlg = h('dialog', { class: wide ? 'dialog-wide' : null }, form);
+    let result = null;
+    let saving = null; // the submit under way: the dialog waits for its answer
+    const save = async (values) => {
+      try {
+        const out = await onSubmit?.(values);
+        result = out === undefined ? values : out;
+        dlg.close();
+      } catch (err) {
+        if (dlg.open) error.textContent = errorText(err);
+        else toast(errorText(err), { error: true }); // closed all the same (a second Escape)
+      }
+    };
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault(); // the page's CSP has form-action 'self'; nothing is ever posted by the browser itself
+      if (saving) return;
+      const values = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.type === 'password' ? el.value : el.value.trim()]));
+      error.textContent = '';
+      submit.disabled = cancel.disabled = true;
+      saving = save(values);
+      await saving;
+      saving = null;
+      submit.disabled = cancel.disabled = false;
+    });
+    cancel.addEventListener('click', () => dlg.close());
+    dlg.addEventListener('cancel', (e) => { if (saving) e.preventDefault(); }); // Escape
+    dlg.addEventListener('close', async () => { dlg.remove(); await saving; resolve(result); });
+    document.body.append(dlg);
+    dlg.showModal();
+    const first = Object.values(inputs)[0];
+    if (first) { first.focus(); first.select?.(); }
   });
 }
 

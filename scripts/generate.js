@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { openDb, tx } from '../server/db.js';
 import { hashPasswordSync as hashPassword } from '../server/auth.js';
 import { integratedLoudness, samplePeakDb } from '../server/loudness.js';
-import { mulberry32, seededId, hashSeed, clamp, searchText, fold } from '../server/util.js';
+import { mulberry32, seededId, hashSeed, clamp, searchText, sectionText, fold } from '../server/util.js';
 import { renderTrack, renderMelody, melodyTimeline, master, downsample2, encodeWav16 } from './synth.js';
 import { HYMNS, HYMN_ARTIST, HYMN_ALBUM } from './hymns.js';
 import { YOUTUBE_VIDEOS, YOUTUBE_ADDED, thumbnailUrl } from './youtube-videos.js';
@@ -32,14 +32,14 @@ export const CATALOG = [
       { title: 'Night Transit', year: 2023, tracks: ['Midnight Arcade', 'Chrome Avenue', 'Lost Signal', 'Sunset Protocol'] },
       { title: 'Overdrive', year: 2026, type: 'single', tracks: ['Overdrive'] },
     ] },
-  { name: 'Copper Fox', genre: 'Lo-fi', style: 'lofi', language: 'hi', bpm: [74, 88], modes: ['major', 'minor'], hue: 28,
-    bio: 'Hindi Christian devotional lo-fi (मसीही आराधना). Warm keys, gentle rhythms and peaceful melodies for Bible study, prayer and fellowship.',
+  { name: 'Copper Fox', genre: 'Lo-fi', style: 'lofi', language: 'en', bpm: [74, 88], modes: ['major', 'minor'], hue: 28,
+    bio: 'Christian devotional lo-fi. Warm keys, gentle rhythms and peaceful melodies for Bible study, prayer and fellowship.',
     albums: [
       { title: 'Rainy Window Tapes', year: 2025, tracks: ['Steam & Paper', 'Corner Café', 'Sunday Static', 'Late Bus Home'] },
       { title: 'Paper Moon', year: 2026, type: 'single', tracks: ['Paper Moon'] },
     ] },
-  { name: 'Velvet Static', genre: 'House', style: 'house', language: 'zh', bpm: [120, 124], modes: ['minor', 'major'], hue: 330,
-    bio: 'Chinese Christian contemporary praise (华语赞美敬拜) with joyful four-on-the-floor rhythms and radiant chord progressions for youth worship.',
+  { name: 'Velvet Static', genre: 'House', style: 'house', language: 'en', bpm: [120, 124], modes: ['minor', 'major'], hue: 330,
+    bio: 'Contemporary Christian praise with joyful four-on-the-floor rhythms and radiant chord progressions for youth worship.',
     albums: [
       { title: 'Floor Theory', year: 2024, tracks: ['Pulse Garden', 'Mirrorball Heart', 'Deep Current', 'Open Air'] },
       { title: 'Sunrise Set', year: 2026, type: 'single', tracks: ['Sunrise Set'] },
@@ -47,14 +47,14 @@ export const CATALOG = [
   { name: 'Juniper Lane', genre: 'Acoustic', style: 'acoustic', language: 'en', bpm: [84, 100], modes: ['major'], hue: 95,
     bio: 'Intimate acoustic hymns and finger-picked Christian folk melodies crafted for morning devotionals and small-group worship.',
     albums: [{ title: 'Wooden Rooms', year: 2022, tracks: ['Porch Song', 'Willow & Wire', 'Little Lantern', 'Field Notes'] }] },
-  { name: 'Kite Theory', genre: 'Chiptune', style: 'chiptune', language: 'ja', bpm: [132, 150], modes: ['major', 'minor'], hue: 170,
-    bio: 'Japanese Christian praise melodies (日本語ゴスペル・賛美) arranged with bright retro synth voices and joyful harmonic progressions.',
+  { name: 'Kite Theory', genre: 'Chiptune', style: 'chiptune', language: 'en', bpm: [132, 150], modes: ['major', 'minor'], hue: 170,
+    bio: 'Christian praise melodies arranged with bright retro synth voices and joyful harmonic progressions.',
     albums: [{ title: 'Pixel Weather', year: 2025, tracks: ['Cloud Runner', 'Save Point', 'Boss Rush', 'Credits Roll'] }] },
   { name: 'Ossa', genre: 'Dub', style: 'dub', language: 'ne', bpm: [70, 80], modes: ['minor'], hue: 150,
     bio: 'Nepali Christian worship and meditative Psalms (नेपाली ख्रीष्टियन भजन) with deep warm bass and spacious sanctuary echoes.',
     albums: [{ title: 'Low Tide', year: 2023, tracks: ['Salt Lines', 'Undertow', 'Harbor Lights'] }] },
-  { name: 'Polar Bloom', genre: 'Drum & Bass', style: 'dnb', language: 'es', bpm: [170, 176], modes: ['minor'], hue: 215,
-    bio: 'Spanish Christian youth praise (Alabanza y Adoración) blending energetic rhythms with soaring atmospheric worship pads.',
+  { name: 'Polar Bloom', genre: 'Drum & Bass', style: 'dnb', language: 'en', bpm: [170, 176], modes: ['minor'], hue: 215,
+    bio: 'Christian youth praise blending energetic rhythms with soaring atmospheric worship pads.',
     albums: [{ title: 'Ice Engine', year: 2026, tracks: ['Frostbite', 'Aurora Rush', 'Glacier Run'] }] },
 ];
 
@@ -421,7 +421,7 @@ function addHymns(db, { dataDir, quick, SR, insArtist, insAlbum, insTrack, insFi
       for (const theme of h.themes) insTheme.run(songId, theme);
       h.scripture.forEach((ref, i) => insScripture.run(songId, ref, i));
       insSource.run(HYMN_IDS.source(h.slug), songId, trackId);
-      for (const s of h.sections) insSection.run(HYMN_IDS.section(h.slug, s.label), songId, 'en', s.label, s.lines.join('\n'), searchText(s.lines.join(' '), ''));
+      for (const s of h.sections) insSection.run(HYMN_IDS.section(h.slug, s.label), songId, 'en', s.label, s.lines.join('\n'), sectionText(s.lines));
       insArrangement.run(HYMN_IDS.arrangement(h.slug, 'all'), songId, 'All verses', JSON.stringify(hymnOrder(h)));
       insArrangement.run(HYMN_IDS.arrangement(h.slug, 'recording'), songId, 'Recording', JSON.stringify(hymnOrder(h, h.audioVerses)));
       insTimings.run(HYMN_IDS.timings(h.slug), HYMN_IDS.source(h.slug), HYMN_IDS.arrangement(h.slug, 'recording'), JSON.stringify(hymnTimings(h)), created);
@@ -436,10 +436,15 @@ function addHymns(db, { dataDir, quick, SR, insArtist, insAlbum, insTrack, insFi
   });
 }
 
+// The folder `npm run setup` regenerates: AINOS_DATA when set, as for the server
+// (server/index.js) and scripts/import-hymnal.js, else the project's data/.
+export const cliDataDir = (env = process.env) => path.resolve(env.AINOS_DATA || path.join(ROOT, 'data'));
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const quick = process.argv.includes('--quick');
-  console.log(`Generating Ainos catalog${quick ? ' (quick)' : ''}...\n`);
-  generateCatalog({ quick }).catch((err) => {
+  const dataDir = cliDataDir();
+  console.log(`Generating Ainos catalog${quick ? ' (quick)' : ''} in ${dataDir} (its database, media, art and events are replaced)...\n`);
+  generateCatalog({ dataDir, quick }).catch((err) => {
     console.error(err);
     process.exit(1);
   });

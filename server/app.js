@@ -1,34 +1,45 @@
 import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';
-import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sqliteStore, postgresStore, inList } from './store.js';
 import { Router, HttpError, sendJson, readJson, serveFile, serveRange, safeJoin } from './http.js';
 import {
   hashPassword, verifyPassword, validateCredentials, createSession, destroySession, purgeExpiredSessions, sessionCookie, clearCookie,
-  userFromRequest, rateLimiter, rateLimit, purgeRateLimits, signMediaPath, verifyMediaSignature,
+  userFromRequest, liveSessions, rateLimiter, rateLimit, purgeRateLimits, signMediaPath, verifyMediaSignature,
 } from './auth.js';
 import { Catalog } from './catalog.js';
 import { Recommender } from './recommend.js';
 import { EventPipeline, STREAM_THRESHOLD_MS } from './events.js';
 import { ConnectHub } from './connect.js';
 import { normalizationGainDb } from './loudness.js';
-import { resetDemo, isDemo, noDemo, DEMO_USERNAMES, DEMO_SESSION_TTL_MS } from './demo.js';
+import { resetDemo, isDemo, noDemo, limitKey, DEMO_USERNAMES, DEMO_PLACEHOLDERS, DEMO_SESSION_TTL_MS } from './demo.js';
 import { randomId, toUri, searchText } from './util.js';
-import { createScripture, referenceName, DEFAULT_VERSIONS } from './scripture.js';
+import { createScripture, DEFAULT_VERSIONS } from './scripture.js';
+import { referenceName } from '../public/js/bible-ref.js';
 import { FALLBACK_SOURCE } from './scripture-fallback.js';
-import { parseAdminIds, assertAdmin } from './admin.js';
+import { createYouTube } from './youtube.js';
+import { createLiveSearch } from './live-search.js';
+import { createSearch } from './search.js';
+import { WORSHIP_CHANNELS } from '../scripts/worship-channels.js';
+import { parseAdminIds, assertAdmin, isAdmin } from './admin.js';
 import { audit } from './audit.js';
+import { memberOrgIds, lockUser } from './orgs.js';
+import { songOpen } from './hymnals.js';
 import { int, usfmRef } from './validate.js';
 import { SECTION_LABEL } from './songs.js';
 import { register as registerListenerRoutes, songLyrics, langParam } from './listener-routes.js';
 import { register as registerChurchRoutes } from './church-routes.js';
+import { register as registerChurchSongRoutes } from './church-songs.js';
+import { register as registerHymnalRoutes } from './hymnal-routes.js';
+import { register as registerAccountRoutes } from './account-routes.js';
+import { SONG_LANGUAGES, songLanguage, UI_LANGUAGE } from './languages.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUALITIES = ['low', 'high'];
-export const LANGUAGES = ['en', 'hi', 'ne', 'zh', 'ja', 'es'];
+// Song languages (English and Nepali); the interface itself is English only.
+export { SONG_LANGUAGES as LANGUAGES } from './languages.js';
 const TARGET_LUFS = -14;
 
 // YouTube (Phase 3): the IFrame Player API script and its embed (www.youtube.com),
@@ -59,6 +70,9 @@ export async function createApp({
   adminUserIds = process.env.ADMIN_USER_IDS,
   scripture = createScripture({ log }),
   scriptureDailyBudget = Number(process.env.SCRIPTURE_DAILY_BUDGET) || 20_000, // YouVersion requests a day, all listeners
+  youtube = createYouTube({ log }),
+  youtubeDailySearchCap = Number(process.env.YOUTUBE_DAILY_SEARCH_CAP) || 80, // live YouTube searches a day, all listeners (YouTube allows about 100)
+  verifiedChannels = WORSHIP_CHANNELS.filter((c) => c.verified).map((c) => c.name), // their videos are taken first by a live search
 } = {}) {
   const adminIds = parseAdminIds(adminUserIds);
   let store;
@@ -72,6 +86,7 @@ export async function createApp({
   if (!secret) secret = fs.readFileSync(path.join(dataDir, 'secret.key'), 'utf8').trim();
 
   const catalog = new Catalog(store);
+  const songSearch = createSearch({ store, catalog });
   const recommender = new Recommender(store);
   const events = new EventPipeline(store, eventLogDir, { onStreams: (n) => recommender.noteNewStreams(n) });
   const hub = new ConnectHub();
@@ -83,14 +98,19 @@ export async function createApp({
   const metrics = { started_at: Date.now(), requests: 0, media_range_requests: 0, media_full_requests: 0, media_bytes_requested: 0 };
 
   // Housekeeping: expired sessions, old mix snapshots and old rate-limit windows
-  // are never read again; search rows written by older versions get folded text.
-  const housekeeping = () => Promise.all([purgeExpiredSessions(store), recommender.pruneSnapshots(), purgeRateLimits(store), catalog.foldMissing()])
+  // are never read again; search rows and lyrics written by older versions get folded text.
+  const housekeeping = () => Promise.all([purgeExpiredSessions(store), recommender.pruneSnapshots(), purgeRateLimits(store), catalog.foldMissing(), songSearch.foldSections()])
     .catch((err) => log('[housekeeping]', err.message));
   housekeeping();
   const housekeepingTimer = setInterval(housekeeping, 6 * 3600 * 1000);
   housekeepingTimer.unref?.();
+  // A session may end on another server (logged out everywhere, a new password):
+  // its open streams are closed here within a minute.
+  const streamTimer = setInterval(() => hub.dropEnded((tokens) => liveSessions(store, tokens)).catch((err) => log('[connect]', err.message)), 60_000);
+  streamTimer.unref?.();
 
   const clientIp = (req) => clientAddress(req, { trustProxy });
+  const liveSearch = createLiveSearch({ store, youtube, dailyCap: youtubeDailySearchCap, verifiedChannels, clientIp, log });
 
   const r = new Router();
   const auth = (handler) => async (ctx) => {
@@ -108,10 +128,10 @@ export async function createApp({
     const taken = () => new HttpError(409, 'That username is taken', 'username_taken');
     // The demo accounts may not exist yet in a database (they are created on
     // first use); nobody else may claim their names.
-    if (DEMO_USERNAMES.includes(username.toLowerCase())) throw taken();
+    if (DEMO_USERNAMES.includes(username.toLowerCase()) || DEMO_PLACEHOLDERS.some((p) => p.username === username.toLowerCase())) throw taken();
     if (await store.get('SELECT 1 AS x FROM users WHERE lower(username) = lower(?)', [username])) throw taken();
     const name = (typeof display_name === 'string' && display_name.trim().slice(0, 40)) || username;
-    const lang = LANGUAGES.includes(language) ? language : 'en';
+    const lang = songLanguage(language);
     let row;
     try {
       row = await store.get('INSERT INTO users (username, display_name, password_hash, language, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
@@ -129,7 +149,13 @@ export async function createApp({
     const { username, password } = await readJson(req);
     const row = typeof username === 'string' ? await store.get('SELECT id, password_hash FROM users WHERE lower(username) = lower(?) AND is_simulated = 0', [username]) : null;
     if (!row || typeof password !== 'string' || !(await verifyPassword(password, row.password_hash))) throw new HttpError(401, 'Wrong username or password', 'bad_credentials');
-    const token = await createSession(store, row.id);
+    // Under a lock: a password changed (which ends every session) while this one was being checked lets nobody in.
+    const token = await store.tx(async (t) => {
+      await lockUser(t, row.id);
+      const now = await t.get('SELECT password_hash FROM users WHERE id = ?', [row.id]);
+      if (now?.password_hash !== row.password_hash) throw new HttpError(401, 'Wrong username or password', 'bad_credentials');
+      return createSession(t, row.id);
+    });
     sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(token, { secure: isSecure(req, { trustProxy }) }) });
   });
 
@@ -138,7 +164,7 @@ export async function createApp({
   r.post('/api/auth/demo', async ({ req, res }) => {
     if (!(await demoLimiter(clientIp(req))) || !(await demoLimiterAll('all'))) throw new HttpError(429, 'Too many demo sign-ins, wait a minute', 'rate_limited');
     const { language } = await readJson(req);
-    const userId = await resetDemo(store, { language: LANGUAGES.includes(language) ? language : 'en' });
+    const userId = await resetDemo(store, { language: songLanguage(language) });
     // One day, not 30: every click makes a session for the shared account, and
     // expired ones are purged by housekeeping.
     const token = await createSession(store, userId, { ttlMs: DEMO_SESSION_TTL_MS });
@@ -153,14 +179,14 @@ export async function createApp({
 
   r.get('/api/me', auth(async ({ res, user }) => {
     sendJson(res, 200, {
-      id: user.id, username: user.username, display_name: user.display_name, language: user.language,
-      is_demo: isDemo(user), stream_threshold_ms: STREAM_THRESHOLD_MS, bible_version: await bibleVersionOf(user.id),
+      id: user.id, username: user.username, display_name: user.display_name, language: songLanguage(user.language),
+      is_demo: isDemo(user), is_admin: isAdmin(user, adminIds), live_search: !!youtube?.hasKey && !isDemo(user), stream_threshold_ms: STREAM_THRESHOLD_MS, bible_version: await bibleVersionOf(user.id),
     });
   }));
 
   r.post('/api/me/language', auth(async ({ req, res, user }) => {
     const { language } = await readJson(req);
-    if (!LANGUAGES.includes(language)) throw new HttpError(400, `language must be one of: ${LANGUAGES.join(', ')}`);
+    if (!SONG_LANGUAGES.includes(language)) throw new HttpError(400, `language must be one of: ${SONG_LANGUAGES.join(', ')}`);
     await store.run('UPDATE users SET language = ? WHERE id = ?', [language, user.id]);
     sendJson(res, 200, { ok: true, language });
   }));
@@ -190,7 +216,7 @@ export async function createApp({
     }
     const saved = await bibleVersionOf(user.id);
     if (saved && (await scripture.versionStatus(saved)) === 'allowed') return saved;
-    return DEFAULT_VERSIONS[user.language] ?? null;
+    return DEFAULT_VERSIONS[songLanguage(user.language)] ?? null;
   }
 
   // 60 a minute and 600 a day per listener; demo visitors share one account,
@@ -198,7 +224,7 @@ export async function createApp({
   // Returns whether YouVersion may be called: past the app-wide daily budget,
   // Scripture keeps answering from the fallback instead of spending the key's quota.
   async function scriptureLimit(req, user) {
-    const who = isDemo(user) ? `demo:${crypto.createHash('sha256').update(user.token).digest('hex').slice(0, 24)}` : `user:${user.id}`;
+    const who = limitKey(user);
     await rateLimit(store, `scripture:${who}`, { limit: 60, windowSec: 60, message: 'Too many Scripture requests, try again in a minute' });
     await rateLimit(store, `scripture:${who}`, { limit: 600, windowSec: 86_400, message: 'Daily Scripture limit reached, try again tomorrow' });
     try {
@@ -211,26 +237,35 @@ export async function createApp({
   }
 
   r.get('/api/scripture/versions', auth(async ({ req, res, user, query }) => {
-    const language = query.get('lang') || user.language;
-    if (!LANGUAGES.includes(language)) throw new HttpError(400, `lang must be one of: ${LANGUAGES.join(', ')}`);
-    await scriptureLimit(req, user);
-    const fallback = language === FALLBACK_SOURCE.language
+    // ?lang= lists one song language's versions; without it, English and Nepali together.
+    const asked = query.get('lang');
+    if (asked && !SONG_LANGUAGES.includes(asked)) throw new HttpError(400, `lang must be one of: ${SONG_LANGUAGES.join(', ')}`);
+    const languages = asked ? [asked] : SONG_LANGUAGES;
+    const upstream = await scriptureLimit(req, user);
+    const fallback = languages.includes(FALLBACK_SOURCE.language)
       ? { abbreviation: FALLBACK_SOURCE.abbreviation, title: FALLBACK_SOURCE.title, copyright: FALLBACK_SOURCE.copyright } : null;
+    const [lists, selected] = await Promise.all([Promise.all(languages.map((l) => scripture.listVersions(l))), bibleVersionOf(user.id)]);
+    const seen = new Set();
+    const versions = lists.flat().filter((v) => !seen.has(v.id) && seen.add(v.id));
+    // A version saved before (or not offered in these languages) isn't in this list; send its name so the picker can show it.
+    const selectedVersion = selected && !versions.some((v) => v.id === selected) ? await scripture.describeVersion(selected, { upstream }) : null;
+    const language = asked || songLanguage(user.language);
     sendJson(res, 200, {
-      language, versions: await scripture.listVersions(language), default: DEFAULT_VERSIONS[language] ?? null,
-      selected: await bibleVersionOf(user.id), fallback,
+      language, languages, versions, default: DEFAULT_VERSIONS[language] ?? null,
+      selected, selected_version: selectedVersion, fallback,
     });
   }));
   r.get('/api/scripture/votd', auth(async ({ req, res, user, query }) => {
     const upstream = await scriptureLimit(req, user);
     const versionId = await readingVersion(user, query);
-    sendJson(res, 200, await scripture.getVerseOfTheDay({ versionId, language: user.language, upstream }));
+    // ?tz= is the listener's IANA time zone, so the verse changes at their midnight (unknown zones count as UTC).
+    sendJson(res, 200, await scripture.getVerseOfTheDay({ versionId, language: UI_LANGUAGE, timeZone: query.get('tz'), upstream }));
   }));
   r.get('/api/scripture/:ref', auth(async ({ req, res, user, params, query }) => {
     const usfm = usfmRef(params.ref);
     const upstream = await scriptureLimit(req, user);
     const versionId = await readingVersion(user, query);
-    sendJson(res, 200, await scripture.getPassage({ usfm, versionId, language: user.language, upstream }));
+    sendJson(res, 200, await scripture.getPassage({ usfm, versionId, language: UI_LANGUAGE, upstream }));
   }));
 
   r.put('/api/me/bible-version', auth(noDemo(async ({ req, res, user }) => {
@@ -250,9 +285,10 @@ export async function createApp({
     sendJson(res, 200, { bible_version: id });
   })));
 
-  // A global song (org songs arrive with churches in Phase 5), or 404.
-  async function globalSong(id) {
-    const song = typeof id === 'string' && id.length <= 64 ? await store.get('SELECT id, org_id FROM songs WHERE id = ?', [id]) : null;
+  // A global song the user may see (a hymn needs its hymnal open to them), or 404.
+  async function globalSong(id, user) {
+    const open = songOpen('s', await memberOrgIds(store, user));
+    const song = typeof id === 'string' && id.length <= 64 ? await store.get(`SELECT s.id, s.org_id FROM songs s WHERE s.id = ? AND ${open.sql}`, [id, ...open.params]) : null;
     if (!song || song.org_id !== null) throw new HttpError(404, 'Song not found');
     return song;
   }
@@ -270,19 +306,19 @@ export async function createApp({
   // see: global sections and arrangements and their own orgs', and every
   // source with its timings.
   r.get('/api/songs/:id', auth(async ({ res, user, params, query }) => {
-    const song = await globalSong(params.id);
+    const song = await globalSong(params.id, user);
     const row = await store.get('SELECT id, title, artist, language, public_domain FROM songs WHERE id = ?', [song.id]);
     const ids = (await store.all("SELECT track_id FROM song_sources WHERE song_id = ? AND source = 'ainos' AND track_id IS NOT NULL ORDER BY id", [song.id])).map((r) => r.track_id);
     const lyrics = await songLyrics(store, catalog, song.id, user, langParam(query));
     sendJson(res, 200, { ...row, public_domain: row.public_domain === 1, tracks: ids.length ? await catalog.tracksByIds(ids) : [], ...lyrics });
   }));
-  r.get('/api/songs/:id/scripture', auth(async ({ res, params }) => {
-    const song = await globalSong(params.id);
+  r.get('/api/songs/:id/scripture', auth(async ({ res, user, params }) => {
+    const song = await globalSong(params.id, user);
     sendJson(res, 200, await songScripture(song.id));
   }));
   r.put('/api/songs/:id/scripture', auth(async ({ req, res, user, params }) => {
     assertAdmin(user, adminIds);
-    const song = await globalSong(params.id);
+    const song = await globalSong(params.id, user);
     const { references } = await readJson(req);
     if (!Array.isArray(references) || references.length > 20) throw new HttpError(400, 'references must be a list of at most 20', 'invalid_input');
     const refs = references.map((item, i) => {
@@ -305,9 +341,12 @@ export async function createApp({
   }));
 
   // Feature route modules (Phases 3-6), registered before the catalog routes.
-  const routeCtx = { r, store, auth, catalog, scripture, adminIds, clientIp, isSecure, trustProxy, log };
+  const routeCtx = { r, store, auth, catalog, scripture, youtube, youtubeDailySearchCap, adminIds, clientIp, isSecure, trustProxy, hub, log };
   registerListenerRoutes(routeCtx);
   registerChurchRoutes(routeCtx);
+  registerChurchSongRoutes(routeCtx);
+  registerHymnalRoutes(routeCtx);
+  registerAccountRoutes(routeCtx);
 
   // ---------------- catalog ----------------
   r.get('/api/home', auth(async ({ res, user, query }) => {
@@ -348,9 +387,9 @@ export async function createApp({
     });
   }));
 
-  /** The ?lang= the client asked for, else the user's saved language. */
+  /** The ?lang= song language the client asked for, else the user's saved one. */
   function requestLang(query, user) {
-    return LANGUAGES.includes(query.get('lang')) ? query.get('lang') : user.language;
+    return songLanguage(query.get('lang'), songLanguage(user.language));
   }
 
   const onRepeatMix = (ids) => ({ kind: 'on-repeat', title: 'On Repeat', description: 'The songs you can’t stop playing right now.', ids });
@@ -401,14 +440,24 @@ export async function createApp({
     });
   }));
 
-  r.get('/api/search', auth(async ({ res, query }) => {
+  // The catalog first, always. With live=1 (the client sends it once typing has
+  // stopped) and too few songs found, YouTube may be searched once and its best
+  // music videos added (server/live-search.js); `live` says what happened.
+  r.get('/api/search', auth(async ({ req, res, user, query }) => {
+    await rateLimit(store, `${limitKey(user)}:search`, { limit: 120, windowSec: 60, message: 'Too many searches, wait a minute' });
     const q = (query.get('q') || '').slice(0, 100);
-    sendJson(res, 200, await catalog.search(q));
+    let result = await songSearch.search(q, user);
+    // Songs found by their words, a theme or Scripture may not be the song looked
+    // for, so only those found by title count as "already in the catalog".
+    const localSongs = result.songs.items.filter((s) => !s.match).length;
+    const live = await liveSearch.run({ req, user, q, wanted: query.get('live') === '1', localSongs });
+    if (live === 'searched') result = await songSearch.search(q, user);
+    sendJson(res, 200, { ...result, live });
   }));
 
   r.get('/api/browse/genres', auth(async ({ res }) => {
-    const [genres, playlists] = await Promise.all([catalog.genres(), catalog.editorialPlaylists()]);
-    sendJson(res, 200, { genres, playlists });
+    const [genres, playlists, themes] = await Promise.all([catalog.genres(), catalog.editorialPlaylists(), catalog.themes()]);
+    sendJson(res, 200, { genres, playlists, themes });
   }));
   r.get('/api/genres/:name', auth(async ({ res, params }) => sendJson(res, 200, await catalog.genre(params.name))));
 
@@ -676,7 +725,7 @@ export async function createApp({
   // instance has its own hub, so devices only see each other when their
   // requests land on the same instance.
   r.get('/api/connect/dealer', auth(({ req, res, user, query }) => {
-    hub.open(user.id, req, res, { id: query.get('device_id'), name: query.get('name'), type: query.get('type') });
+    hub.open(user.id, req, res, { id: query.get('device_id'), name: query.get('name'), type: query.get('type'), session: user.token });
     return 'stream';
   }));
   r.get('/api/connect/devices', auth(({ res, user }) => sendJson(res, 200, { devices: hub.devices(user.id) })));
@@ -797,6 +846,7 @@ export async function createApp({
     hub.close();
     recommender.stop();
     clearInterval(housekeepingTimer);
+    clearInterval(streamTimer);
     server.closeAllConnections?.();
     return new Promise((resolve) => {
       const done = () => store.close().then(resolve, resolve);

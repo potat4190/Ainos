@@ -1,15 +1,18 @@
-import { api, onUnauthorized } from './api.js';
+import { api, onUnauthorized, youtubeTrack } from './api.js';
 import { h, icon, clear, img, mosaic, likedArt, fmtTime, fmtNumber, toast, showMenu, promptDialog, bindSlider, setSlider, safely } from './ui.js';
 import { Player, uriToRoute } from './player.js';
 import { Connect, deviceIdentity } from './connect.js';
-import { getLang, setLang, t, langDisplayName, translateGenre, errorText } from './i18n.js';
+import { getSongLang, setSongLang, t, langDisplayName, translateGenre, errorText } from './i18n.js';
 import * as views from './views.js';
 import * as church from './church.js';
+import { churchSongs, churchSong } from './church-songs.js';
+import * as hymnbook from './hymnbook.js';
 import { watchUrl } from './youtube.js';
+import { lyricsButton, lyricsChurches } from './song-lyrics.js';
 
 const $ = (id) => document.getElementById(id);
-const ROUTES = ['home', 'search', 'library', 'album', 'artist', 'song', 'playlist', 'mix', 'radio', 'liked', 'genre', 'recent', 'stats', 'internals', 'docs', 'settings', 'downloads', 'church', 'setlist'];
-const VIEWS = { ...views, church: church.church, setlist: church.setlist };
+const ROUTES = ['home', 'search', 'library', 'album', 'artist', 'song', 'playlist', 'mix', 'radio', 'liked', 'genre', 'recent', 'stats', 'internals', 'docs', 'settings', 'downloads', 'church', 'setlist', 'church-songs', 'church-song', 'join', 'hymnbook'];
+const VIEWS = { ...views, church: church.church, setlist: church.setlist, 'church-songs': churchSongs, 'church-song': churchSong, join: church.join, hymnbook: hymnbook.hymnbook };
 const KEY_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 
 class App {
@@ -49,27 +52,27 @@ class App {
   }
 
   async loadMe() {
-    const prevLang = getLang();
+    const prevLang = getSongLang();
     this.me = await api.get('/api/me');
     if (this.pendingLang) {
       // A local language change hasn't reached the server yet: keep it (and retry) instead of reverting to the stale server value.
       if (this.me.language === this.pendingLang) this.pendingLang = null;
       else this.saveLanguage(this.pendingLang).catch(() => {});
-      this.me.language = getLang();
+      this.me.language = getSongLang();
     } else if (this.me.language && this.me.language !== prevLang) {
-      setLang(this.me.language);
+      setSongLang(this.me.language);
     }
     if (this.player) {
       this.player.me = this.me;
     }
     const sel = $('lang-select');
-    if (sel) sel.value = getLang();
+    if (sel) sel.value = getSongLang();
     $('user-menu-btn').textContent = (this.me.display_name || '?')[0].toUpperCase();
     $('user-menu-btn').title = this.me.display_name;
     this.applyI18n();
     if (this.started) this.renderDemoBanner();
-    // The 2-minute refresh can pick up a language changed on another device: re-render, don't leave a mixed-language UI.
-    if (this.started && this.player && getLang() !== prevLang) {
+    // The 2-minute refresh can pick up a song language changed on another device: re-render with its songs.
+    if (this.started && this.player && getSongLang() !== prevLang) {
       this.renderLibrary();
       this.renderPlayerBar();
       this.renderRight();
@@ -78,7 +81,7 @@ class App {
   }
 
   async changeLanguage(lang) {
-    setLang(lang);
+    setSongLang(lang);
     const sel = $('lang-select');
     if (sel) sel.value = lang;
     if (this.me) {
@@ -114,6 +117,9 @@ class App {
     setTxt('demo-login', 'demoBtn');
     setTxt('church-demo-login', 'churchDemoBtn');
     setTxt('nav-church-text', 'navChurch');
+    setTxt('mnav-church-text', 'navChurch');
+    setTxt('nav-hymnbook-text', 'navHymnbook');
+    setTxt('mnav-hymnbook-text', 'navHymnbook');
     setTxt('skip-link', 'skipToContent');
     setTxt('boot-text', 'loadingApp');
     setTxt('demo-hint', 'demoHint');
@@ -173,7 +179,7 @@ class App {
       try {
         const url = { login: '/api/auth/login', signup: '/api/auth/signup', demo: '/api/auth/demo', churchDemo: '/api/auth/church-demo' }[m];
         if (m === 'churchDemo') location.hash = '#/church';
-        await api.post(url, { ...body, language: getLang() });
+        await api.post(url, { ...body, language: getSongLang() });
         if (this.started) return location.reload();
         await this.loadMe();
         this.start();
@@ -202,10 +208,13 @@ class App {
     const identity = deviceIdentity();
     this.player = new Player({ deviceId: identity.id });
     this.player.me = this.me;
+    this.player.youtubeMount = (track) => this.youtubeHost(track);
     this.connect = new Connect(this.player, identity);
     this.player.connect = this.connect;
     this.connect.start();
     church.onStart(this);
+    hymnbook.onStart(this);
+    lyricsChurches().then((c) => { this.canAddLyrics = c.length > 0; this.renderPlayerBar(); }, () => {});
 
     this.player.addEventListener('change', () => this.onPlayerChange());
     this.player.addEventListener('debug', () => this.scheduleRight(400));
@@ -620,7 +629,14 @@ class App {
         this.songDetail(tr.song_id).then((detail) => {
           if (key !== this.lyricsKey()) return;
           clear(holder);
-          if (!views.hasLyrics(detail)) { holder.append(h('p', { class: 'muted' }, t('lyricsNone'))); return; }
+          if (!views.hasLyrics(detail)) {
+            // A church leader can add the words their church sings right here.
+            const add = h('div', { class: 'lyrics-sync' });
+            holder.append(h('p', { class: 'muted' }, t('lyricsNone')), add);
+            lyricsButton({ song: { id: detail.id, title: detail.title, language: detail.language }, detail,
+              onSaved: () => { this.songDetails.delete(tr.song_id); this.lyrics = null; this.renderRight(); this.renderPlayerBar(); } }, add);
+            return;
+          }
           const view = views.lyricsView(this, { track: tr, detail, scroller: panel });
           this.lyrics = { key, view };
           holder.append(view.el);
@@ -732,16 +748,20 @@ class App {
 
   /** Play an official YouTube video (a song source from search) in the visible embed; native audio pauses. */
   playYouTube(song, source) {
-    const y = source.youtube;
-    const track = {
-      id: `yt:${source.id}`, title: song.name, artist: { id: null, name: song.artist.name }, album: { id: null, title: '', cover: y.thumbnail },
-      duration_ms: y.duration_ms || 0, song_id: song.id, language: song.language, youtube: { ...y, sourceId: source.id },
-    };
+    this.player.startTrack(youtubeTrack(song, source), { reason: 'clickrow' });
+  }
+
+  /**
+   * Where the player mounts a video, whether picked here, reached in the queue
+   * or transferred from another device: the YouTube box in the right panel,
+   * which opens for it (spec 3.4: always visible, never audio only).
+   */
+  youtubeHost(track) {
     if (!this.rightMode || this.rightMode === 'lyrics') this.rightMode = 'now'; // the panel holds the player; not saved as the user's choice
     const host = h('div');
     clear(this.rp.yt.frame).append(host);
-    this.player.playYouTube(track, host, { title: t('ytFrameTitle', { title: y.title }) });
-    this.renderRight();
+    queueMicrotask(() => this.renderRight());
+    return { host, title: t('ytFrameTitle', { title: track.youtube.title }) };
   }
 
   /** Show the YouTube box (player, fallback below it, YouTube's own title and channel) while a video is the current item. */
@@ -766,7 +786,7 @@ class App {
 
   lyricsKey() {
     const v = this.player.view();
-    return `${v.track?.id || ''}|${getLang()}`;
+    return `${v.track?.id || ''}|${getSongLang()}`;
   }
 
   /** GET /api/songs/:id, cached for a few minutes (lyrics, arrangements, sources and timings). */
@@ -786,7 +806,8 @@ class App {
     let has = false;
     if (songId) {
       const hit = this.songDetails.get(songId);
-      if (hit?.value) has = views.hasLyrics(hit.value);
+      // Church leaders can open the panel to add lyrics a song doesn't have yet.
+      if (hit?.value) has = views.hasLyrics(hit.value) || this.canAddLyrics;
       else if (!hit) this.songDetail(songId).then(() => this.renderPlayerBar(), () => {}); // once: the entry exists from now on
     }
     btn.setAttribute('aria-disabled', String(!has));
@@ -796,7 +817,7 @@ class App {
   }
 
   queueItem(tr, { current = false, onPlay, onRemove } = {}) {
-    const row = h('div', { class: `queue-item${current ? ' current' : ''}` }, img(tr.album.cover), h('div', { class: 'meta' }, h('div', { class: 't' }, tr.title), h('div', { class: 's' }, tr.artist.name)));
+    const row = h('div', { class: `queue-item${current ? ' current' : ''}` }, img(tr.album.cover), h('div', { class: 'meta' }, h('div', { class: 't' }, tr.title), h('div', { class: 's' }, tr.youtube ? `${tr.artist.name} · ${t('sourceYouTube')}` : tr.artist.name)));
     if (onPlay) { row.style.cursor = 'pointer'; row.addEventListener('dblclick', onPlay); row.addEventListener('click', (e) => { if (matchMedia('(pointer: coarse)').matches || e.detail === 0) onPlay(); }); }
     if (onRemove) {
       const x = h('button', { class: 'icon-btn', 'aria-label': t('removeFromQueueLabel', { title: tr.title }) }, icon('close'));

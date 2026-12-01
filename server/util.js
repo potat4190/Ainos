@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { hasDevanagari, romanize } from '../public/js/translit.js';
 
 const B62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
@@ -45,12 +46,25 @@ export const toUri = (kind, id) => `ainos:${kind}:${id}`;
 /**
  * Fold text for search: unify compatibility forms (full-width letters,
  * ligatures) and case, and drop accents from Latin, Greek and Cyrillic letters.
- * Marks that change a word (Devanagari vowel signs, Japanese dakuten) are kept.
+ * Marks that change a word (Devanagari vowel signs, Japanese dakuten) are kept;
+ * the invisible joiners some keyboards put in Devanagari words are dropped.
  */
-export const fold = (s) => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').normalize('NFC').toLowerCase();
+export const fold = (s) => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').normalize('NFC').replace(/[\u200c\u200d]/g, '').toLowerCase();
+
+// Marks belong to their word: Devanagari vowel signs are marks, for example.
+export const words = (s) => fold(s || '').match(/[\p{L}\p{M}\p{N}]+/gu) || [];
 
 /** The folded text stored in search_index.folded, which search filters on in SQL. */
 export const searchText = (title, subtitle) => `${fold(title || '')} ${fold(subtitle || '')}`;
+
+/**
+ * What song_sections.folded holds: a section's words, each after one space (so
+ * "% amaz%" finds words that start so), Nepali ones in Roman letters too.
+ */
+export function sectionText(lines) {
+  const text = lines.join(' ');
+  return ` ${words(text).join(' ')}${hasDevanagari(text) ? ` ${words(romanize(text)).join(' ')}` : ''}`;
+}
 
 /** ISO-8601 week label, e.g. "2026-W43". Discover Weekly refreshes per week. */
 export function isoWeek(date = new Date()) {

@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS users (
   username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
   display_name  TEXT NOT NULL,
   password_hash TEXT,
-  language      TEXT NOT NULL DEFAULT 'en',  -- UI language + which songs get recommended
+  language      TEXT NOT NULL DEFAULT 'en',  -- song language (en or ne): which songs get recommended; the UI is English only
   is_simulated  INTEGER NOT NULL DEFAULT 0,
   created_at    INTEGER NOT NULL
 );
@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  demo_role  TEXT  -- the church demo's "Viewing as" role, for this session only (spec 5.7)
 );
 CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
 
@@ -300,6 +301,18 @@ CREATE TABLE IF NOT EXISTS youtube_video_cache (
 );
 CREATE INDEX IF NOT EXISTS youtube_video_cache_fetched ON youtube_video_cache(fetched_at);
 
+-- [3] Live YouTube searches already made (spec 3.3 path B), by folded query and
+-- language. results: JSON list of video ids; an empty list means "nothing
+-- found", so a query goes to YouTube at most once a week. Deleted within 30 days.
+CREATE TABLE IF NOT EXISTS search_cache (
+  query_folded TEXT NOT NULL,
+  language     TEXT NOT NULL,
+  results      TEXT NOT NULL,
+  fetched_at   INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS search_cache_query ON search_cache(query_folded, language);
+CREATE INDEX IF NOT EXISTS search_cache_fetched ON search_cache(fetched_at);
+
 -- [4] Time-synced lyrics for ONE recording (song_sources row). timings: JSON
 -- [{ label, line, ms }]. org_id set = a church's private timings.
 CREATE TABLE IF NOT EXISTS lyric_timings (
@@ -321,9 +334,33 @@ CREATE TABLE IF NOT EXISTS orgs (
   name             TEXT NOT NULL,
   default_language TEXT NOT NULL,
   bible_version_id INTEGER,
+  hymnal_id        TEXT,  -- the numbered hymnal this church projects from (hymnals)
   created_by       INTEGER NOT NULL,
   created_at       INTEGER NOT NULL
 );
+-- Numbered hymnals, e.g. a Nepali church hymnal (spec 5.8). A hymnal is shown
+-- only once permission_note records the publisher's permission. org_id NULL
+-- means every church may use it; otherwise only that church.
+CREATE TABLE IF NOT EXISTS hymnals (
+  id              TEXT PRIMARY KEY,
+  name            TEXT NOT NULL,
+  language        TEXT NOT NULL,
+  permission_note TEXT,
+  permission_at   INTEGER,
+  credit          TEXT,  -- the attribution shown with its hymns (who holds the words; spec 5.8)
+  license         TEXT,  -- e.g. "CC BY-NC-ND 4.0"
+  license_url     TEXT,  -- https link to the license
+  org_id          TEXT REFERENCES orgs(id) ON DELETE CASCADE,
+  created_by      INTEGER,
+  created_at      INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hymnal_entries (
+  hymnal_id TEXT NOT NULL REFERENCES hymnals(id) ON DELETE CASCADE,
+  number    INTEGER NOT NULL CHECK (number > 0),
+  song_id   TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+  PRIMARY KEY (hymnal_id, number)
+);
+CREATE INDEX IF NOT EXISTS hymnal_entries_song ON hymnal_entries(song_id);
 CREATE TABLE IF NOT EXISTS org_members (
   org_id    TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -332,6 +369,22 @@ CREATE TABLE IF NOT EXISTS org_members (
   PRIMARY KEY (org_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS org_members_user ON org_members(user_id);
+
+-- [5] Invite links (spec 5.3). Only the token's SHA-256 is stored; the link is
+-- shown once, to the admin who made it.
+CREATE TABLE IF NOT EXISTS org_invites (
+  id         TEXT PRIMARY KEY,
+  org_id     TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  role       TEXT NOT NULL CHECK (role IN ('admin', 'leader', 'operator', 'member')),
+  token_hash TEXT NOT NULL UNIQUE,
+  created_by INTEGER,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  max_uses   INTEGER NOT NULL,
+  uses       INTEGER NOT NULL DEFAULT 0,
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS org_invites_org ON org_invites(org_id);
 
 -- [5] Sunday setlists. Items are replaced as a whole list, so (setlist_id,
 -- position) needs no deferred constraint.
@@ -354,15 +407,17 @@ CREATE TABLE IF NOT EXISTS setlist_items (
   source_id      TEXT,
   usfm_ref       TEXT,
   text           TEXT,
+  script         TEXT CHECK (script IN ('devanagari', 'roman', 'both')),  -- a Nepali song's words: Devanagari, Roman letters or both; NULL = as written
   UNIQUE (setlist_id, position)
 );
 `;
 
 // Language tags for the artists of the original (pre-language) seed catalog,
 // used once to upgrade databases created before songs had a language.
+// Songs are English or Nepali only now, so Ossa is the one Nepali artist.
 const LEGACY_ARTIST_LANGUAGES = {
   'Lumen Drift': 'en', 'Juniper Lane': 'en', 'Neon Harbor': 'en',
-  'Copper Fox': 'hi', 'Ossa': 'ne', 'Velvet Static': 'zh', 'Kite Theory': 'ja', 'Polar Bloom': 'es',
+  'Copper Fox': 'en', 'Ossa': 'ne', 'Velvet Static': 'en', 'Kite Theory': 'en', 'Polar Bloom': 'en',
 };
 
 const columns = (db, table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
@@ -391,8 +446,31 @@ function migrate(db) {
     db.exec("INSERT OR IGNORE INTO search_index (kind, ref_id, title, subtitle) SELECT kind, ref_id, title, COALESCE(subtitle, '') FROM search_fts");
     db.exec('DROP TABLE search_fts');
   }
+  if (!columns(db, 'sessions').includes('demo_role')) db.exec('ALTER TABLE sessions ADD COLUMN demo_role TEXT');
+
   // The app fills in folded for these rows when it starts (Catalog.foldMissing).
   if (!columns(db, 'search_index').includes('folded')) db.exec("ALTER TABLE search_index ADD COLUMN folded TEXT NOT NULL DEFAULT ''");
+
+  if (!columns(db, 'orgs').includes('hymnal_id')) db.exec('ALTER TABLE orgs ADD COLUMN hymnal_id TEXT');
+  for (const c of ['credit', 'license', 'license_url']) if (!columns(db, 'hymnals').includes(c)) db.exec(`ALTER TABLE hymnals ADD COLUMN ${c} TEXT`);
+  if (!columns(db, 'setlist_items').includes('script')) db.exec("ALTER TABLE setlist_items ADD COLUMN script TEXT CHECK (script IN ('devanagari', 'roman', 'both'))");
+  migrateSongLanguages(db);
+}
+
+/**
+ * Songs come in English or Nepali only (server/languages.js). Listeners and
+ * churches set to another language move to English; catalog artists and
+ * tracks in another language become English; global songs in another
+ * language stop playing (their sources are marked unavailable, which an admin
+ * can undo). A church's own songs are left as they are. Same as schema.pg.sql.
+ */
+function migrateSongLanguages(db) {
+  const keep = "('en', 'ne')";
+  db.exec(`UPDATE users SET language = 'en' WHERE language NOT IN ${keep}`);
+  db.exec(`UPDATE orgs SET default_language = 'en' WHERE default_language NOT IN ${keep}`);
+  db.exec(`UPDATE artists SET language = 'en' WHERE language NOT IN ${keep}`);
+  db.exec(`UPDATE tracks SET language = 'en' WHERE language NOT IN ${keep}`);
+  db.exec(`UPDATE song_sources SET available = 0 WHERE available = 1 AND song_id IN (SELECT id FROM songs WHERE org_id IS NULL AND language NOT IN ${keep})`);
 }
 
 export function openDb(file) {

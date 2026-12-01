@@ -3,8 +3,10 @@
 // playlists and listening history every time, picked from the catalog with a
 // seeded RNG. Timestamps are relative to the reset, so Home always shows
 // recent listening and Made For You has something to work from.
+import crypto from 'node:crypto';
 import { randomId, seededId, mulberry32, hashSeed } from './util.js';
 import { inList } from './store.js';
+import { wipeOrgContent } from './org-wipe.js';
 import { HttpError } from './http.js';
 
 export const DEMO_USERNAME = 'demo';
@@ -22,6 +24,12 @@ const DAY = 24 * HOUR;
 /** Either shared demo account: everyone who clicks "Try the demo" is this user. */
 export const isDemo = (user) => DEMO_USERNAMES.includes(user?.username?.toLowerCase());
 export const isChurchDemo = (user) => user?.username?.toLowerCase() === CHURCH_DEMO_USERNAME;
+
+/**
+ * Who a rate limit counts for a signed-in user: the account; for a shared
+ * demo account this one session, so one visitor can't use up everyone's.
+ */
+export const limitKey = (user) => (isDemo(user) ? `demo:${crypto.createHash('sha256').update(user.token).digest('hex').slice(0, 24)}` : `user:${user.id}`);
 
 /** Throws 403 for a shared demo account; for actions that would reach other people or outlive the demo. */
 export function assertNotDemo(user) {
@@ -147,6 +155,13 @@ const CHURCH_DEMO_DISPLAY_NAME = 'Church Demo';
 const demoChurchId = (key) => seededId(mulberry32(hashSeed(`demo-church:${key}`)));
 export const DEMO_ORG_ID = demoChurchId('org');
 export const DEMO_ORG_NAME = 'Ainos Demo Church';
+// Placeholder members (spec 5.7): display names only. They are simulated users
+// with no password, so nobody can sign in as them; the names are reserved at signup.
+export const DEMO_PLACEHOLDERS = Object.freeze([
+  { username: 'church-demo-leader', name: 'Demo Leader', role: 'leader' },
+  { username: 'church-demo-operator', name: 'Demo Operator', role: 'operator' },
+  { username: 'church-demo-member', name: 'Demo Member', role: 'member' },
+]);
 // The hymns' song ids, made the way scripts/generate.js makes them (HYMN_IDS.song).
 export const hymnSongId = (slug) => seededId(mulberry32(hashSeed(`song:${slug}`)));
 
@@ -182,20 +197,17 @@ export async function resetChurchDemo(store, { language = 'en', now = Date.now()
 
     // Wipe every row of the demo church: setlists and items, its songs and their
     // children, its lyrics, arrangements and timings, members and audit trail.
-    await t.run('DELETE FROM setlist_items WHERE setlist_id IN (SELECT id FROM setlists WHERE org_id = ?)', [org]);
-    await t.run('DELETE FROM setlists WHERE org_id = ?', [org]);
-    await t.run('DELETE FROM lyric_timings WHERE org_id = ? OR source_id IN (SELECT ss.id FROM song_sources ss JOIN songs s ON s.id = ss.song_id WHERE s.org_id = ?)', [org, org]);
-    for (const table of ['song_sections', 'song_arrangements']) {
-      await t.run(`DELETE FROM ${table} WHERE org_id = ? OR song_id IN (SELECT id FROM songs WHERE org_id = ?)`, [org, org]);
-    }
-    for (const table of ['song_sources', 'song_aliases', 'song_themes', 'song_scripture']) {
-      await t.run(`DELETE FROM ${table} WHERE song_id IN (SELECT id FROM songs WHERE org_id = ?)`, [org]);
-    }
-    await t.run("DELETE FROM search_index WHERE kind = 'song' AND ref_id IN (SELECT id FROM songs WHERE org_id = ?)", [org]);
-    await t.run('DELETE FROM songs WHERE org_id = ?', [org]);
+    await wipeOrgContent(t, org);
     await t.run('DELETE FROM audit_log WHERE org_id = ?', [org]);
     await t.run('DELETE FROM org_members WHERE org_id = ?', [org]);
     await t.run("INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES (?, ?, 'admin', ?)", [org, uid, now]);
+    for (const [i, p] of DEMO_PLACEHOLDERS.entries()) {
+      await t.run('INSERT INTO users (username, display_name, password_hash, language, is_simulated, created_at) VALUES (?, ?, NULL, ?, 1, ?) ON CONFLICT DO NOTHING',
+        [p.username, p.name, 'en', now]);
+      // Only our own placeholder: if a real account somehow holds the name, it is left out of the demo.
+      const row = await t.get('SELECT id FROM users WHERE lower(username) = ? AND is_simulated = 1', [p.username]);
+      if (row) await t.run('INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)', [org, row.id, p.role, now - (i + 1) * DAY]);
+    }
 
     // This Sunday: a welcome, three hymns around a psalm, and a blank to end on.
     const setlistId = demoChurchId('setlist:this-sunday');

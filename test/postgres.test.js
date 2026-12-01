@@ -14,6 +14,18 @@ import { generateCatalog, HYMN_IDS, YOUTUBE_IDS, hymnTimings } from '../scripts/
 import { HYMNS } from '../scripts/hymns.js';
 import { seedPostgres, schemaColumns } from '../scripts/seed-postgres.js';
 import { ARTISTS, ALBUMS, TRACKS } from '../scripts/catalog-names.js';
+import { toPg } from '../server/store.js';
+import { resetChurchDemo, DEMO_ORG_ID, DEMO_PLACEHOLDERS } from '../server/demo.js';
+import { importVideo, hideVideo } from '../server/youtube-import.js';
+import { thumbnailUrl } from '../server/youtube.js';
+import { deleteAccount } from '../server/account-routes.js';
+import { importHymnal, removeHymnal, hymnSongId } from '../server/hymnal-import.js';
+import { parseHymnLinks, linkHymns } from '../server/hymn-links.js';
+import { Catalog } from '../server/catalog.js';
+import { createSearch } from '../server/search.js';
+import { sectionText } from '../server/util.js';
+import { deleteOrg } from '../server/org-wipe.js';
+import { referenceName } from '../public/js/bible-ref.js';
 
 const PGlite = await import('@electric-sql/pglite').then((m) => m.PGlite, () => null);
 const SKIP = !PGlite && 'needs npm install (@electric-sql/pglite, a dev dependency)';
@@ -311,6 +323,262 @@ test('Phases 3-4 on an existing database: the curated YouTube song and the hymn 
   await pg.db.query(`INSERT INTO lyric_timings (id, source_id, language, offset_ms, timings, org_id, updated_at) VALUES ('church-t', $1, 'en', 0, '[]', 'org-a', 0)`, [HYMN_IDS.source('amazing-grace')]);
   await seed(pg, full);
   assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM lyric_timings WHERE id = 'church-t' AND timings = '[]'"), 1, 'church timings kept');
+});
+
+/** The app's Store interface (server/store.js) over one PGlite session, for code that takes a store. */
+function pgStore(pg) {
+  const mk = () => ({
+    async all(sql, params = []) { return (await pg.db.query(toPg(sql), params)).rows; },
+    async get(sql, params = []) { return (await pg.db.query(toPg(sql), params)).rows[0]; },
+    async run(sql, params = []) { return { changes: (await pg.db.query(toPg(sql), params)).affectedRows ?? 0 }; },
+  });
+  const inner = { ...mk(), tx: (f) => f(inner) };
+  return {
+    ...mk(),
+    async tx(fn) {
+      await pg.db.exec('BEGIN');
+      try { const out = await fn(inner); await pg.db.exec('COMMIT'); return out; } catch (err) { await pg.db.exec('ROLLBACK'); throw err; }
+    },
+  };
+}
+
+test('churches on an existing database: sessions gain demo_role, invites arrive, and the church demo resets with its placeholders', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  // A database from before role preview and invites, with a signed-in user.
+  await pg.connectTo('owner');
+  await pg.db.exec('DROP TABLE org_invites; ALTER TABLE sessions DROP COLUMN demo_role');
+  const user = Number((await rows(pg, "INSERT INTO users (username, display_name, created_at) VALUES ('ruth', 'Ruth', 0) RETURNING id"))[0].id);
+  await pg.db.query("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('h1', $1, 0, 9)", [user]);
+  await pg.db.exec(SCHEMA);
+  await pg.db.exec(SCHEMA);
+  assert.deepEqual((await rows(pg, "SELECT token_hash, demo_role FROM sessions")).map((r) => [r.token_hash, r.demo_role]), [['h1', null]], 'the session survives the migration');
+  assert.equal((await rows(pg, "SELECT has_table_privilege('ainos_app', 'org_invites', 'SELECT,INSERT,UPDATE,DELETE') AS ok"))[0].ok, true);
+
+  // The church demo resets as the app's role, twice (placeholders are made once, then reused).
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  const uid = await resetChurchDemo(store, { passwordHash: 'scrypt$x' });
+  await pg.db.query("INSERT INTO org_invites (id, org_id, role, token_hash, created_at, expires_at, max_uses) VALUES ('i1', $1, 'member', 'th', 0, 1, 1)", [DEMO_ORG_ID]);
+  assert.equal(await resetChurchDemo(store, { passwordHash: 'scrypt$x' }), uid);
+  await pg.connectTo('owner');
+  const members = await rows(pg, 'SELECT u.username, u.is_simulated, u.password_hash, m.role FROM org_members m JOIN users u ON u.id = m.user_id WHERE m.org_id = $1 ORDER BY u.username', [DEMO_ORG_ID]);
+  assert.deepEqual(members.map((r) => [r.username, r.role, Number(r.is_simulated), r.password_hash]), [
+    ['church-demo', 'admin', 0, 'scrypt$x'],
+    ...DEMO_PLACEHOLDERS.map((p) => [p.username, p.role, 1, null]).sort((a, b) => a[0].localeCompare(b[0])),
+  ]);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM users WHERE username LIKE 'church-demo-%'"), 3, 'made once');
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM org_invites WHERE org_id = $1', [DEMO_ORG_ID]), 0, 'invites wiped at reset');
+});
+
+test('the hymnbook on Postgres: setlist items gain their script column, and a hymnal imports, re-imports and outlives a deploy', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  // A database from before: setlist items have no script, hymnals no credit.
+  await pg.db.exec('ALTER TABLE setlist_items DROP COLUMN script; ALTER TABLE hymnals DROP COLUMN credit, DROP COLUMN license, DROP COLUMN license_url');
+  await pg.db.exec(SCHEMA);
+  await pg.db.exec(SCHEMA);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_name = 'setlist_items' AND column_name = 'script'"), 1);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_name = 'hymnals' AND column_name IN ('credit', 'license', 'license_url')"), 3);
+  const checks = (await rows(pg, "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'setlist_items'::regclass AND contype = 'c'")).map((r) => r.def);
+  assert.ok(checks.some((d) => d.includes('script') && d.includes('roman') && d.includes('both')), checks.join('\n'));
+
+  // The import runs as the app's role, like the script with DATABASE_URL.
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  const file = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'hymnal-sample.json'), 'utf8'));
+  assert.deepEqual(await importHymnal(store, file, { now: 1 }), { id: 'sample-hymnal', name: file.name, hymns: 3, added: 3, updated: 0, removed: 0 });
+  const again = await importHymnal(store, { ...file, hymns: file.hymns.slice(0, 2) }, { now: 2 });
+  assert.deepEqual([again.added, again.updated, again.removed], [0, 2, 1]);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM hymnal_entries WHERE hymnal_id = 'sample-hymnal'"), 2);
+  assert.deepEqual((await rows(pg, "SELECT credit, license, license_url FROM hymnals WHERE id = 'sample-hymnal'"))[0],
+    { credit: file.credit, license: file.license, license_url: file.license_url });
+
+  // A deploy's catalog sync leaves the hymnal's songs alone.
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  const kept = await rows(pg, 'SELECT id FROM songs WHERE id = ANY($1) ORDER BY id', [[hymnSongId('sample-hymnal', 1), hymnSongId('sample-hymnal', 2)]]);
+  assert.equal(kept.length, 2);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM song_sections WHERE song_id = $1", [hymnSongId('sample-hymnal', 1)]), 3);
+
+  await pg.connectTo('app');
+  assert.deepEqual(await removeHymnal(pgStore(pg), 'sample-hymnal'), { id: 'sample-hymnal', name: file.name, songs: 2 });
+  await pg.connectTo('owner');
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM hymnals WHERE id = 'sample-hymnal'"), 0);
+});
+
+test('English and Nepali only, on an existing database: old languages move to English, hymnals arrive, a deploy lists church songs in other languages', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  // A database from before: no hymnals, old song languages in use.
+  await pg.db.exec('DROP TABLE hymnal_entries; DROP TABLE hymnals; ALTER TABLE orgs DROP COLUMN hymnal_id');
+  const user = Number((await rows(pg, "INSERT INTO users (username, display_name, language, created_at) VALUES ('maria', 'Maria', 'es', 0) RETURNING id"))[0].id);
+  await pg.db.query("INSERT INTO orgs (id, name, default_language, created_by, created_at) VALUES ('o-old', 'Iglesia', 'es', $1, 0)", [user]);
+  const artist = (await rows(pg, "SELECT id FROM artists WHERE language = 'en' ORDER BY id LIMIT 1"))[0].id;
+  const nepali = (await rows(pg, "SELECT id FROM artists WHERE language = 'ne'")).map((r) => r.id);
+  assert.equal(nepali.length, 1, 'Ossa is the Nepali artist');
+  await pg.db.query("UPDATE artists SET language = 'hi' WHERE id = $1", [artist]);
+  await pg.db.query("UPDATE tracks SET language = 'hi' WHERE artist_id = $1", [artist]);
+  await pg.db.exec(`INSERT INTO songs (id, title, artist, language, org_id, created_at, updated_at) VALUES
+      ('s-old-ja', 'Old', 'A', 'ja', NULL, 0, 0), ('s-church-es', 'Iglesia song', 'A', 'es', 'o-old', 0, 0);
+    INSERT INTO song_sources (id, song_id, source, youtube_video_id, available) VALUES
+      ('src-old-ja', 's-old-ja', 'youtube', 'jjjjjjjjjjj', 1), ('src-church-es', 's-church-es', 'youtube', 'eeeeeeeeeee', 1);`);
+  await pg.db.exec(SCHEMA);
+  await pg.db.exec(SCHEMA);
+
+  assert.equal((await rows(pg, 'SELECT language FROM users WHERE id = $1', [user]))[0].language, 'en');
+  assert.equal((await rows(pg, "SELECT default_language FROM orgs WHERE id = 'o-old'"))[0].default_language, 'en');
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM artists WHERE language NOT IN ('en', 'ne')"), 0);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM tracks WHERE language NOT IN ('en', 'ne')"), 0);
+  assert.deepEqual((await rows(pg, "SELECT id, available FROM song_sources WHERE id IN ('src-old-ja', 'src-church-es') ORDER BY id")).map((r) => [r.id, Number(r.available)]),
+    [['src-church-es', 1], ['src-old-ja', 0]], 'a global song in another language stops playing; a church song is left alone');
+  assert.equal((await rows(pg, "SELECT language FROM songs WHERE id = 's-church-es'"))[0].language, 'es');
+  for (const t of ['hymnals', 'hymnal_entries']) {
+    assert.equal((await rows(pg, `SELECT has_table_privilege('ainos_app', '${t}', 'SELECT,INSERT,UPDATE,DELETE') AS ok`))[0].ok, true, t);
+    assert.equal((await rows(pg, `SELECT relrowsecurity AS on FROM pg_class WHERE relname = '${t}'`))[0].on, true, t);
+  }
+
+  // A deploy keeps the catalog in English and Nepali and lists the church song left in Spanish.
+  const lines = [];
+  await seed(pg, full, { log: (l) => lines.push(l) });
+  assert.ok(lines.some((l) => /Church songs in a language other than English or Nepali.*es 1/.test(l)), lines.join('\n'));
+  assert.equal((await rows(pg, 'SELECT language FROM artists WHERE id = $1', [artist]))[0].language, 'en');
+  assert.deepEqual((await rows(pg, "SELECT id FROM artists WHERE language = 'ne'")).map((r) => r.id), nepali);
+});
+
+test('live search on an existing database: search_cache arrives, the app role keeps one row per query and language, and a deploy leaves it alone', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  await pg.db.exec('DROP TABLE search_cache');
+  await pg.db.exec(SCHEMA);
+  await pg.db.exec(SCHEMA);
+  assert.equal((await rows(pg, "SELECT has_table_privilege('ainos_app', 'search_cache', 'SELECT,INSERT,UPDATE,DELETE') AS ok"))[0].ok, true);
+  assert.equal((await rows(pg, "SELECT relrowsecurity AS on FROM pg_class WHERE relname = 'search_cache'"))[0].on, true);
+
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  const save = (q, lang, ids, at) => store.run(`INSERT INTO search_cache (query_folded, language, results, fetched_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT (query_folded, language) DO UPDATE SET results = excluded.results, fetched_at = excluded.fetched_at`, [q, lang, JSON.stringify(ids), at]);
+  await save('way maker', 'en', [], 1);
+  await save('way maker', 'en', ['abcdefghijk'], 2);
+  await save('way maker', 'es', [], 3);
+  const saved = await store.all('SELECT language, results, fetched_at FROM search_cache ORDER BY language');
+  assert.deepEqual(saved.map((r) => [r.language, r.results, Number(r.fetched_at)]), [['en', '["abcdefghijk"]', 2], ['es', '[]', 3]]);
+
+  // The generated catalog has no such table rows: a deploy's catalog sync never touches them.
+  await seed(pg, full);
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM search_cache'), 2);
+});
+
+test('the YouTube importer on Postgres, as the app role: add, match, repeat, hide; a deploy keeps what it added', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  const video = (videoId, title, over = {}) => ({ videoId, title, channelId: 'UCx', channelTitle: 'Sinach', thumbnail: thumbnailUrl(videoId), durationMs: 240_000,
+    embeddable: true, public: true, live: false, categoryId: '10', defaultLanguage: 'en', ...over });
+  const first = await importVideo(store, video('pgvid000001', '100% Way_Maker (Official Lyric Video)'), { now: 5000 });
+  assert.equal(first.status, 'added');
+  assert.equal(first.createdSong, true);
+  const live = await importVideo(store, video('pgvid000002', '100% WAY_MAKER [Live] | Sinach'));
+  assert.deepEqual([live.status, live.createdSong, live.songId], ['added', false, first.songId], 'matched through search_index with LIKE wildcards escaped');
+  assert.equal((await importVideo(store, video('pgvid000003', '100% WayXMaker'))).createdSong, true, '"_" is not "any character"');
+  const again = await importVideo(store, video('pgvid000001', 'Renamed on YouTube'), { now: 9000 });
+  assert.equal(again.status, 'exists');
+  assert.deepEqual((await rows(pg, "SELECT title, fetched_at FROM youtube_video_cache WHERE video_id = 'pgvid000001'")).map((r) => [r.title, Number(r.fetched_at)]), [['Renamed on YouTube', 9000]]);
+  assert.equal(await hideVideo(store, 'pgvid000002'), true);
+  assert.equal((await importVideo(store, video('pgvid000002', 'x'))).status, 'hidden');
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM audit_log WHERE action LIKE 'youtube.%'"), 4);
+
+  // The next deploy's catalog sync leaves live-added songs, sources, cache rows and search entries alone.
+  await seed(pg, full);
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM songs WHERE id = $1', [first.songId]), 1);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM song_sources WHERE youtube_video_id LIKE 'pgvid%'"), 3);
+  assert.deepEqual((await rows(pg, "SELECT title, fetched_at FROM youtube_video_cache WHERE video_id = 'pgvid000001'")).map((r) => [r.title, Number(r.fetched_at)]), [['Renamed on YouTube', 9000]]);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM search_index WHERE kind = 'song' AND ref_id = $1", [first.songId]), 1);
+});
+
+test('deleting an account on Postgres, as the app role: the person’s rows go, the church’s stay unnamed', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  const uid = Number((await rows(pg, "INSERT INTO users (username, display_name, created_at) VALUES ('naomi', 'Naomi', 0) RETURNING id"))[0].id);
+  const other = Number((await rows(pg, "INSERT INTO users (username, display_name, created_at) VALUES ('boaz', 'Boaz', 0) RETURNING id"))[0].id);
+  await pg.db.query("INSERT INTO orgs (id, name, default_language, created_by, created_at) VALUES ('o1', 'Bethlehem', 'en', $1, 0)", [uid]);
+  await pg.db.query("INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES ('o1', $1, 'admin', 0)", [uid]);
+  await pg.db.query("INSERT INTO setlists (id, org_id, name, created_by, updated_at) VALUES ('s1', 'o1', 'Harvest', $1, 0)", [uid]);
+  await pg.db.query("INSERT INTO audit_log (id, org_id, user_id, action, target_type, target_id, created_at) VALUES ('a1', 'o1', $1, 'member.role', 'user', $2, 0)", [uid, String(uid)]);
+  await pg.db.query("INSERT INTO events (user_id, device_id, type, client_ts, server_ts) VALUES ($1, 'd', 'play_start', 0, 0)", [uid]);
+  await pg.db.query("INSERT INTO playlists (id, owner_id, name, description, color, is_public, created_at, updated_at) VALUES ('p1', $1, 'Gleaning', '', '#000000', 1, 0, 0)", [uid]);
+  await pg.db.query("INSERT INTO search_index (kind, ref_id, title, subtitle, folded) VALUES ('playlist', 'p1', 'Gleaning', '', ' gleaning')");
+
+  await assert.rejects(store.tx((t) => deleteAccount(t, uid)), (e) => e.code === 'last_admin');
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM users WHERE id = $1', [uid]), 1, 'rolled back');
+  await pg.db.query("INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES ('o1', $1, 'admin', 0)", [other]);
+  await store.tx((t) => deleteAccount(t, uid));
+
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM users WHERE id = $1', [uid]), 0);
+  for (const table of ['events', 'org_members', 'audit_log']) assert.equal(await count(pg, `SELECT COUNT(*) AS n FROM ${table} WHERE user_id = $1`, [uid]), 0, table);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM playlists WHERE id = 'p1'"), 0);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM search_index WHERE ref_id = 'p1'"), 0);
+  assert.deepEqual(await rows(pg, "SELECT name, created_by FROM setlists WHERE id = 's1'"), [{ name: 'Harvest', created_by: null }]);
+  assert.equal(Number((await rows(pg, "SELECT created_by FROM orgs WHERE id = 'o1'"))[0].created_by), 0);
+  assert.deepEqual(await rows(pg, "SELECT user_id, target_id FROM audit_log WHERE id = 'a1'"), [{ user_id: null, target_id: null }]);
+  await pg.connectTo('owner');
+});
+
+test('search by words, Scripture, theme and hymn number, and deleting a church, on Postgres as the app role', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  const catalog = new Catalog(store);
+  const { search } = createSearch({ store, catalog });
+  const uid = Number((await rows(pg, "INSERT INTO users (username, display_name, created_at) VALUES ('phoebe', 'Phoebe', 0) RETURNING id"))[0].id);
+  const stranger = { id: uid + 1 };
+  const user = { id: uid };
+  await pg.db.query("INSERT INTO orgs (id, name, default_language, created_by, created_at) VALUES ('o2', 'Cenchreae', 'en', $1, 0)", [uid]);
+  await pg.db.query("INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES ('o2', $1, 'admin', 0)", [uid]);
+  await pg.db.query("INSERT INTO songs (id, title, artist, language, public_domain, org_id, created_by, created_at, updated_at) VALUES ('own1', 'Zebulun Rising', 'Choir', 'en', 0, 'o2', $1, 0, 0)", [uid]);
+  await pg.db.query("INSERT INTO song_sections (id, song_id, language, label, lines, folded, org_id) VALUES ('sec1', 'own1', 'en', 'V1', 'By quiet zephyr rivers', $1, 'o2')", [sectionText(['By quiet zephyr rivers'])]);
+  await pg.db.query("INSERT INTO song_arrangements (id, song_id, org_id, name, section_order) VALUES ('arr1', 'own1', 'o2', 'Default', '[\"V1\"]')");
+  const file = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'hymnal-sample.json'), 'utf8'));
+  await importHymnal(store, file, { now: 1 });
+
+  const grace = HYMNS.find((h) => h.slug === 'amazing-grace');
+  const item = (r, id) => [...r.songs.items, ...r.songbook.items].find((s) => s.id === id);
+  assert.equal(item(await search('saved a wretch', user), HYMN_IDS.song(grace.slug)).match.kind, 'lyrics');
+  const withRef = HYMNS.find((h) => h.scripture?.length);
+  assert.equal(item(await search(referenceName(withRef.scripture[0]), user), HYMN_IDS.song(withRef.slug)).match.kind, 'scripture');
+  assert.ok((await search(grace.themes[0], user)).songs.items.some((s) => s.match?.kind === 'theme' || s.match?.kind === 'lyrics'));
+  assert.ok((await catalog.themes()).find((x) => x.theme === grace.themes[0]).songs > 0);
+  for (const q of ['zebulun', 'quiet zephyr']) {
+    assert.deepEqual(item(await search(q, user), 'own1').org, { id: 'o2', name: 'Cenchreae' }, q);
+    assert.equal(item(await search(q, stranger), 'own1'), undefined, q);
+  }
+  const first = hymnSongId('sample-hymnal', 1);
+  assert.equal((await search('hymn 1', user)).songbook.items[0].id, first);
+  assert.deepEqual((await search('hymn 1', stranger)).songbook.items[0].hymnal, { id: 'sample-hymnal', name: file.name, number: 1 });
+
+  // Linking a hymn's video, then it is a song with a recording.
+  const link = { videoId: 'pgvid000009', title: 'Bhajan', channelId: 'UCx', channelTitle: 'C', thumbnail: thumbnailUrl('pgvid000009'), durationMs: 1000, embeddable: true, public: true, live: false };
+  const linked = await linkHymns({ store, youtube: { videoDetails: async () => ({ ok: true, videos: [link] }) } }, 'sample-hymnal', parseHymnLinks('1, pgvid000009').links);
+  assert.deepEqual(linked.results.map((r) => r.status), ['added']);
+  const played = (await search('hymn 1', user)).songs.items.find((s) => s.id === first);
+  assert.equal(played.sources[0].youtube.videoId, 'pgvid000009');
+  assert.equal(played.hymnal.number, 1, 'still known by its number');
+
+  await store.tx((t) => deleteOrg(t, 'o2'));
+  for (const [table, where] of [['orgs', "id = 'o2'"], ['org_members', "org_id = 'o2'"], ['songs', "id = 'own1'"], ['song_sections', "song_id = 'own1'"], ['song_arrangements', "song_id = 'own1'"]]) {
+    assert.equal(await count(pg, `SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`), 0, table);
+  }
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM songs WHERE id = $1', [HYMN_IDS.song(grace.slug)]), 1, 'shared songs stay');
+  assert.deepEqual((await search('quiet zephyr', user)).songbook.items, []);
+  await pg.connectTo('owner');
 });
 
 test('a generated file that lost a table’s rows does not wipe the lyrics', { skip: SKIP }, async () => {

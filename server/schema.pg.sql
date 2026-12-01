@@ -26,9 +26,16 @@ CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at BIGINT NOT NULL,
-  expires_at BIGINT NOT NULL
+  expires_at BIGINT NOT NULL,
+  demo_role  TEXT  -- the church demo's "Viewing as" role, for this session only (spec 5.7)
 );
 CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'sessions' AND column_name = 'demo_role') THEN
+    ALTER TABLE sessions ADD COLUMN demo_role TEXT;
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS artists (
   id       TEXT PRIMARY KEY,
@@ -325,6 +332,18 @@ CREATE TABLE IF NOT EXISTS youtube_video_cache (
 );
 CREATE INDEX IF NOT EXISTS youtube_video_cache_fetched ON youtube_video_cache(fetched_at);
 
+-- [3] Live YouTube searches already made (spec 3.3 path B), by folded query and
+-- language. results: JSON list of video ids; an empty list means "nothing
+-- found", so a query goes to YouTube at most once a week. Deleted within 30 days.
+CREATE TABLE IF NOT EXISTS search_cache (
+  query_folded TEXT NOT NULL,
+  language     TEXT NOT NULL,
+  results      TEXT NOT NULL,
+  fetched_at   BIGINT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS search_cache_query ON search_cache(query_folded, language);
+CREATE INDEX IF NOT EXISTS search_cache_fetched ON search_cache(fetched_at);
+
 -- [4] Time-synced lyrics for ONE recording (song_sources row). timings: JSON
 -- [{ label, line, ms }]. org_id set = a church's private timings.
 CREATE TABLE IF NOT EXISTS lyric_timings (
@@ -346,6 +365,7 @@ CREATE TABLE IF NOT EXISTS orgs (
   name             TEXT NOT NULL,
   default_language TEXT NOT NULL,
   bible_version_id INTEGER,
+  hymnal_id        TEXT,
   created_by       BIGINT NOT NULL,
   created_at       BIGINT NOT NULL
 );
@@ -357,6 +377,76 @@ CREATE TABLE IF NOT EXISTS org_members (
   PRIMARY KEY (org_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS org_members_user ON org_members(user_id);
+
+-- Numbered hymnals, e.g. a Nepali church hymnal (spec 5.8). A hymnal is shown
+-- only once permission_note records the publisher's permission. org_id NULL
+-- means every church may use it; otherwise only that church.
+CREATE TABLE IF NOT EXISTS hymnals (
+  id              TEXT PRIMARY KEY,
+  name            TEXT NOT NULL,
+  language        TEXT NOT NULL,
+  permission_note TEXT,
+  permission_at   BIGINT,
+  credit          TEXT,  -- the attribution shown with its hymns (who holds the words; spec 5.8)
+  license         TEXT,  -- e.g. "CC BY-NC-ND 4.0"
+  license_url     TEXT,  -- https link to the license
+  org_id          TEXT REFERENCES orgs(id) ON DELETE CASCADE,
+  created_by      BIGINT,
+  created_at      BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hymnal_entries (
+  hymnal_id TEXT NOT NULL REFERENCES hymnals(id) ON DELETE CASCADE,
+  number    INTEGER NOT NULL CHECK (number > 0),
+  song_id   TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+  PRIMARY KEY (hymnal_id, number)
+);
+CREATE INDEX IF NOT EXISTS hymnal_entries_song ON hymnal_entries(song_id);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'hymnals' AND column_name = 'credit') THEN
+    ALTER TABLE hymnals ADD COLUMN credit TEXT;  -- the attribution shown with its hymns
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'hymnals' AND column_name = 'license') THEN
+    ALTER TABLE hymnals ADD COLUMN license TEXT;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'hymnals' AND column_name = 'license_url') THEN
+    ALTER TABLE hymnals ADD COLUMN license_url TEXT;
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'orgs' AND column_name = 'hymnal_id') THEN
+    ALTER TABLE orgs ADD COLUMN hymnal_id TEXT;  -- the numbered hymnal this church projects from
+  END IF;
+END $$;
+
+-- Songs come in English or Nepali only. Listeners and churches set to another
+-- language move to English; catalog artists and tracks in another language
+-- become English; global songs in another language stop playing (sources
+-- marked unavailable, which an admin can undo). A church's own songs are left
+-- alone. Each UPDATE matches no rows once it has run, so re-running is cheap.
+UPDATE users SET language = 'en' WHERE language NOT IN ('en', 'ne');
+UPDATE orgs SET default_language = 'en' WHERE default_language NOT IN ('en', 'ne');
+UPDATE artists SET language = 'en' WHERE language NOT IN ('en', 'ne');
+UPDATE tracks SET language = 'en' WHERE language NOT IN ('en', 'ne');
+UPDATE song_sources SET available = 0
+  WHERE available = 1 AND song_id IN (SELECT id FROM songs WHERE org_id IS NULL AND language NOT IN ('en', 'ne'));
+
+-- [5] Invite links (spec 5.3). Only the token's SHA-256 is stored; the link is
+-- shown once, to the admin who made it.
+CREATE TABLE IF NOT EXISTS org_invites (
+  id         TEXT PRIMARY KEY,
+  org_id     TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  role       TEXT NOT NULL CHECK (role IN ('admin', 'leader', 'operator', 'member')),
+  token_hash TEXT NOT NULL UNIQUE,
+  created_by BIGINT,
+  created_at BIGINT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  max_uses   INTEGER NOT NULL,
+  uses       INTEGER NOT NULL DEFAULT 0,
+  revoked_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS org_invites_org ON org_invites(org_id);
 
 -- [5] Sunday setlists. Items are replaced as a whole list, so (setlist_id,
 -- position) needs no deferred constraint.
@@ -379,8 +469,16 @@ CREATE TABLE IF NOT EXISTS setlist_items (
   source_id      TEXT,
   usfm_ref       TEXT,
   text           TEXT,
+  script         TEXT CHECK (script IN ('devanagari', 'roman', 'both')),  -- a Nepali song's words: Devanagari, Roman letters or both; NULL = as written
   UNIQUE (setlist_id, position)
 );
+-- A Nepali song in a setlist is projected in Devanagari, Roman letters or both.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'setlist_items' AND column_name = 'script') THEN
+    ALTER TABLE setlist_items ADD COLUMN script TEXT CHECK (script IN ('devanagari', 'roman', 'both'));
+  END IF;
+END $$;
 
 -- The app connects as ainos_app, which can only read and write rows; this file
 -- is applied by the tables' owner. New tables need the same grant.
@@ -388,8 +486,8 @@ DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ainos_app') THEN
     GRANT SELECT, INSERT, UPDATE, DELETE ON rate_limits, audit_log, songs, song_aliases, song_themes, song_sources, song_sections,
-      song_arrangements, song_scripture, user_settings, youtube_video_cache, lyric_timings, orgs, org_members,
-      setlists, setlist_items TO ainos_app;
+      song_arrangements, song_scripture, user_settings, youtube_video_cache, search_cache, lyric_timings, orgs, org_members,
+      org_invites, setlists, setlist_items, hymnals, hymnal_entries TO ainos_app;
   END IF;
 END $$;
 
@@ -399,8 +497,8 @@ BEGIN
   FOREACH t IN ARRAY ARRAY['users', 'sessions', 'artists', 'albums', 'tracks', 'track_files', 'playlists', 'playlist_tracks',
                            'liked_tracks', 'followed_artists', 'events', 'streams', 'generated_playlists', 'search_index', 'rate_limits',
                            'audit_log', 'songs', 'song_aliases', 'song_themes', 'song_sources', 'song_sections', 'song_arrangements',
-                           'song_scripture', 'user_settings', 'youtube_video_cache', 'lyric_timings', 'orgs',
-                           'org_members', 'setlists', 'setlist_items'] LOOP
+                           'song_scripture', 'user_settings', 'youtube_video_cache', 'search_cache', 'lyric_timings', 'orgs',
+                           'org_members', 'org_invites', 'setlists', 'setlist_items', 'hymnals', 'hymnal_entries'] LOOP
     IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = t::regclass) THEN
       EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     END IF;

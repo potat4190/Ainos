@@ -1,11 +1,19 @@
-import { api, rememberTracks } from './api.js';
+import { api, rememberTracks, youtubeTrack } from './api.js';
+import { syncButton } from './tapsync.js';
+import { nameAndPassword, sessionsAndDeletion } from './account.js';
+import { lyricsButton } from './song-lyrics.js';
+import { presentButton } from './present-song.js';
+import { catalogAdminCard, catalogAdminRows } from './catalog-admin.js';
+import { SECTION_ORDER } from './lyrics-parse.js';
 import { h, icon, clear, img, mosaic, likedArt, fmtTime, fmtDuration, fmtNumber, fmtBytes, timeAgo, toast, showMenu, promptDialog, safely } from './ui.js';
 import { renderMarkdown } from './markdown.js';
 import { LOUDNESS_TARGETS } from './player.js';
 import { CROSSFADE_CHOICES } from './crossfade.js';
-import { LANGUAGES, getLang, t, langDisplayName, translateEditorial, translateMix, translateGenre, errorText } from './i18n.js';
+import { SONG_LANGUAGES, UI_LOCALE, getSongLang, t, langDisplayName, translateEditorial, translateMix, translateGenre, errorText, sectionName } from './i18n.js';
 
 const coarse = matchMedia('(pointer: coarse)').matches;
+// The device's IANA time zone ('' if the browser won't say; the server then uses UTC).
+const localTimeZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; } };
 
 // ------------------------------------------------------------- components
 
@@ -150,7 +158,7 @@ function empty(title, text, action) {
 // ------------------------------------------------------------------ views
 
 export async function home(el, _p, app) {
-  const lang = getLang();
+  const lang = getSongLang();
   const data = await api.get(`/api/home?lang=${encodeURIComponent(lang)}`);
   const hr = new Date().getHours();
   const greet = hr < 5 ? t('goodNight') : hr < 12 ? t('goodMorning') : hr < 18 ? t('goodAfternoon') : t('goodEvening');
@@ -160,7 +168,7 @@ export async function home(el, _p, app) {
   );
   const votd = h('section', { class: 'votd box', 'aria-label': t('verseOfTheDay') });
   el.append(votd);
-  api.get('/api/scripture/votd').then((v) => {
+  api.get(`/api/scripture/votd?tz=${encodeURIComponent(localTimeZone())}`).then((v) => {
     votd.append(h('div', { class: 'votd-label dim small' }, t('verseOfTheDay')));
     if (v.text) votd.append(h('blockquote', { class: 'passage-text' }, v.text));
     votd.append(h('div', { class: 'votd-ref' }, v.reference,
@@ -234,7 +242,7 @@ export async function home(el, _p, app) {
 
 /** Fetch something playable and turn it into a player context. */
 export async function loadCtx(kind, id) {
-  const lang = getLang();
+  const lang = getSongLang();
   switch (kind) {
     case 'album': { const a = await api.get(`/api/albums/${id}`); return { uri: a.uri, title: a.title, tracks: a.tracks }; }
     case 'playlist': { const p = translateEditorial(await api.get(`/api/playlists/${id}`)); return { uri: p.uri, title: p.name, tracks: p.tracks }; }
@@ -246,25 +254,45 @@ export async function loadCtx(kind, id) {
   throw new Error('unknown context');
 }
 
+// Live YouTube search (server/live-search.js): asked for when fewer songs than this were
+// found, after this long without typing; the notes say why YouTube could not be asked.
+const LIVE_BELOW = 3;
+const LIVE_WAIT_MS = 900;
+const LIVE_NOTES = { capped: 'liveCapped', limited: 'liveLimited', unavailable: 'liveUnavailable' };
+
 export async function search(el, params, app) {
   const q = params.q || '';
   app.showSearch(q);
   const results = h('div');
-  el.append(results);
+  el.append(h('h1', { class: 'sr-only' }, t('navSearch')), results);
   if (!q.trim()) {
-    const { genres, playlists } = await api.get('/api/browse/genres');
+    const { genres, playlists, themes = [] } = await api.get('/api/browse/genres');
+    if (themes.length) {
+      results.append(section(t('browseThemes'), h('div', { class: 'chips theme-chips' }, themes.map(({ theme }) =>
+        h('a', { class: 'chip', href: `#/search?q=${encodeURIComponent(t(`theme_${theme}`))}` }, t(`theme_${theme}`))))));
+      results.lastChild.append(h('p', { class: 'muted small theme-hint' }, t('browseThemesSub')));
+    }
     results.append(section(t('browseAll'), h('div', { class: 'genre-grid' }, genres.map((g) =>
       h('a', { class: 'genre-tile', href: `#/genre/${encodeURIComponent(g.genre)}`, style: { background: g.color } }, translateGenre(g.genre), h('small', {}, t('tracksCount', { n: g.tracks })))))));
     results.append(section(t('ainosPicks'), grid(playlists.map(translateEditorial).map((p) => card(app, { art: mosaic(p.covers), title: p.name, sub: p.description, href: `#/playlist/${p.id}` })))));
     return;
   }
-  const r = await api.get(`/api/search?q=${encodeURIComponent(q)}`);
+  const url = `/api/search?q=${encodeURIComponent(q)}`;
+  const first = await api.get(url);
+  // What a live YouTube search is doing (below); empty and hidden otherwise.
+  const status = h('p', { class: 'live-status muted', role: 'status', hidden: true });
+  const say = (key) => { status.textContent = key ? t(key) : ''; status.hidden = !key; };
+  el.insertBefore(status, results);
+  const show = (r) => {
+  clear(results);
   const songItems = r.songs?.items || [];
-  if (!songItems.length && !r.tracks.length && !r.artists.length && !r.albums.length && !r.playlists.length) {
+  const book = r.songbook?.items || [];
+  if (!songItems.length && !book.length && !r.tracks.length && !r.artists.length && !r.albums.length && !r.playlists.length) {
     results.append(empty(t('noResultsTitle', { q }), t('noResultsSub')));
     return;
   }
   if (songItems.length) results.append(section(t('songsGroup'), h('div', { class: 'song-results', role: 'list' }, songItems.map((sg) => songResult(app, sg))), { sub: t('songsGroupSub') }));
+  if (book.length) results.append(section(t('songbookGroup'), h('div', { class: 'song-results', role: 'list' }, book.map(songbookResult)), { sub: t('songbookGroupSub') }));
   if (!r.tracks.length && !r.artists.length && !r.albums.length && !r.playlists.length) return;
   const top = r.top?.item;
   const songs = r.tracks.slice(0, 4);
@@ -288,6 +316,40 @@ export async function search(el, params, app) {
   if (r.artists.length) results.append(section(t('artists'), grid(r.artists.map((a) => card(app, { art: img(a.image), title: a.name, sub: t('artist'), href: `#/artist/${a.id}`, round: true })))));
   if (r.albums.length) results.append(section(t('albums'), grid(r.albums.map((a) => card(app, { art: img(a.cover), title: a.title, sub: `${a.year} · ${a.artist.name}`, href: `#/album/${a.id}`, onPlay: async () => app.player.playContext(await loadCtx('album', a.id), 0) })))));
   if (r.playlists.length) results.append(section(t('filterPlaylists'), grid(r.playlists.map(translateEditorial).map((p) => card(app, { art: mosaic(p.covers), title: p.name, sub: t('byOwner', { name: p.owner.name }), href: `#/playlist/${p.id}` })))));
+  };
+  show(first);
+
+  // Few songs found: once typing has stopped (or on Enter), ask the server to look on
+  // YouTube too. It adds what it finds to the catalog, so this happens once per song.
+  // Every keystroke renders this view again, which cancels the wait (the cleanup below).
+  const byTitle = (x) => (x.songs?.items || []).filter((sg) => !sg.match).length;
+  const songsFound = byTitle(first);
+  if (!app.me?.live_search || songsFound >= LIVE_BELOW || [...q.replace(/\s/g, '')].length < 3) return undefined;
+  let done = false;
+  let cancelled = false;
+  const live = async () => {
+    if (done || cancelled) return;
+    done = true;
+    say('liveSearching');
+    let r;
+    try {
+      r = await api.get(`${url}&live=1`);
+    } catch {
+      if (!cancelled) say(null); // the results already shown stand
+      return;
+    }
+    if (cancelled) return;
+    // More songs than before: this search added them, or one running at the same
+    // moment did (then this one is answered 'cached'). Either way, show them.
+    const added = byTitle(r) > songsFound;
+    if (r.live === 'searched' || added) show(r);
+    say(added ? 'liveAdded' : LIVE_NOTES[r.live] || null);
+  };
+  const timer = setTimeout(live, LIVE_WAIT_MS);
+  const input = document.getElementById('search-input');
+  const onKey = (e) => { if (e.key === 'Enter') { clearTimeout(timer); live(); } };
+  input?.addEventListener('keydown', onKey);
+  return () => { cancelled = true; clearTimeout(timer); input?.removeEventListener('keydown', onKey); };
 }
 
 export async function library(el, params, app) {
@@ -323,7 +385,7 @@ export async function album(el, { id }, app) {
     { label: t('startRadio'), icon: 'radio', onClick: () => (location.hash = `#/radio/${a.tracks[0].id}`) },
   ]))));
   el.append(trackList(app, a.tracks, ctx, { showAlbum: false, showCover: false }));
-  const dateStr = new Date(a.released_at || Date.UTC(a.year, 0, 1)).toLocaleDateString(getLang(), { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+  const dateStr = new Date(a.released_at || Date.UTC(a.year, 0, 1)).toLocaleDateString(UI_LOCALE, { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
   el.append(h('p', { class: 'dim small', style: { 'margin-top': '24px' } }, t('releasedDate', { date: dateStr }), h('br'), t('synthesizedNote', { year: a.year, artist: a.artist.name })));
 }
 
@@ -374,7 +436,7 @@ export async function song(el, { id }, app) {
   const s = await api.get(`/api/songs/${encodeURIComponent(id)}`);
   const cover = s.tracks[0]?.album.cover;
   el.append(pageHead({
-    art: cover ? img(cover) : h('div', { class: 'art' }), kind: t('songLabel'), title: s.title, color: s.tracks[0]?.album.color,
+    art: cover ? img(cover) : h('div', { class: 'art art-empty' }, icon('lyrics')), kind: t('songLabel'), title: s.title, color: s.tracks[0]?.album.color,
     facts: facts(h('b', {}, s.artist), s.public_domain ? t('publicDomainSong') : null),
   }));
   if (s.tracks.length) {
@@ -386,12 +448,46 @@ export async function song(el, { id }, app) {
     const sg = { id: s.id, name: s.title, artist: { name: s.artist }, language: s.language, sources: videos };
     el.append(section(t('ytVideoLabel'), h('div', { class: 'song-results', role: 'list' }, songResult(app, sg))));
   }
+  // A church leader can add the words their church sings, for lyrics and tap-to-sync.
+  const lyricsHost = h('div', { class: 'song-lyrics-edit' });
+  lyricsButton({ song: s, detail: s, onSaved: () => { app.songDetails?.delete(s.id); app.lyrics = null; app.route(); } }, lyricsHost);
+  el.append(lyricsHost);
+  // And anyone who runs slides in a church can present it (a church's own words, only in that church).
+  if (s.sections.length) {
+    const presentHost = h('div', { class: 'song-lyrics-edit' });
+    presentButton({ songId: s.id, orgIds: s.sections.some((x) => !x.org_id) ? null : s.sections.map((x) => x.org_id) }, presentHost);
+    el.append(presentHost);
+  }
   el.append(scriptureCard(s.id));
+  const admin = catalogAdminCard(app, { song: s, videos, onChange: () => { app.songDetails?.delete(s.id); app.scriptureCards?.delete(s.id); app.route(); } });
+  if (admin) el.append(admin);
 }
 
 // ------------------------------------------------------------- songs and their sources (Phase 3)
 
 const KIND_KEYS = { official: 'kindOfficial', lyric: 'kindLyric', live: 'kindLive', backing: 'kindBacking' };
+
+/** Why a song was found, when it isn't its title: a line of its words, its Scripture, its theme. */
+function matchLine(match) {
+  if (!match) return null;
+  if (match.kind === 'lyrics') return h('div', { class: 'song-match' }, icon('lyrics', 'icon song-match-ic'), h('span', { class: 'sr-only' }, `${t('matchLyrics')}: `), `“${match.text}”`);
+  return h('div', { class: 'song-match' }, icon(match.kind === 'scripture' ? 'book' : 'tag', 'icon song-match-ic'),
+    match.kind === 'scripture' ? t('matchScripture', { ref: match.text }) : t('matchTheme', { theme: t(`theme_${match.text}`) }));
+}
+
+const hymnHref = (x) => `#/hymnbook/${encodeURIComponent(x.id)}/${x.number}`;
+
+/** A song to read or sing that has no recording here: a hymn, or one of the user's churches' songs. */
+function songbookResult(sg) {
+  const href = sg.hymnal ? hymnHref(sg.hymnal)
+    : sg.org ? `#/church-song/${encodeURIComponent(sg.id)}?org=${encodeURIComponent(sg.org.id)}` : `#/song/${encodeURIComponent(sg.id)}`;
+  const where = [sg.artist.name, sg.hymnal ? `${sg.hymnal.name} ${sg.hymnal.number}` : sg.org?.name].filter(Boolean).join(' · ');
+  return h('div', { class: 'song-result song-result-plain', role: 'listitem' }, h('div', { class: 'song-result-ic' }, icon(sg.hymnal ? 'book' : 'lyrics')),
+    h('div', { class: 'song-result-main' },
+      h('div', { class: 'song-result-name' }, h('a', { href, lang: sg.language }, sg.name)),
+      h('div', { class: 'dim small' }, where),
+      matchLine(sg.match)));
+}
 
 /**
  * One song from search (spec 3.3) with each way to play it: Ainos recordings,
@@ -407,9 +503,13 @@ function songResult(app, sg) {
   const buttons = sg.sources.map((src) => {
     if (src.source === 'youtube') {
       const y = src.youtube;
-      return h('button', { class: 'source-btn', type: 'button', 'aria-label': t('playTitle', { title: y.title }), onclick: () => app.playYouTube(sg, src) },
+      const play = h('button', { class: 'source-btn', type: 'button', 'aria-label': t('playTitle', { title: y.title }), onclick: () => app.playYouTube(sg, src) },
         icon('play'), h('span', { class: 'source-name' }, y.title),
         h('span', { class: 'dim' }, [y.channelTitle, KIND_KEYS[src.kind] ? t(KIND_KEYS[src.kind]) : null, t('sourceYouTube')].filter(Boolean).join(' · ')));
+      // Videos share the one queue with native songs (spec 3.4).
+      const queue = h('button', { class: 'icon-btn source-queue', type: 'button', 'aria-label': `${t('addToQueue')}: ${y.title}`, title: t('addToQueue'),
+        onclick: () => { app.player.addToQueue(youtubeTrack(sg, src)); toast(t('addedToQueueToast')); } }, icon('queue'));
+      return h('div', { class: 'source-row' }, play, queue);
     }
     return h('button', { class: 'source-btn', type: 'button', 'aria-label': t('playTitle', { title: src.track.title }),
       onclick: () => app.player.playContext({ uri: `ainos:song:${sg.id}`, title: sg.name, tracks: [src.track] }, 0) },
@@ -418,24 +518,17 @@ function songResult(app, sg) {
   return h('div', { class: 'song-result', role: 'listitem' }, art,
     h('div', { class: 'song-result-main' },
       h('div', { class: 'song-result-name' }, h('a', { href: `#/song/${sg.id}` }, sg.name)),
-      h('div', { class: 'dim small' }, sg.artist.name),
+      h('div', { class: 'dim small' }, sg.artist.name, sg.hymnal ? [sg.artist.name ? ' · ' : null, h('a', { href: hymnHref(sg.hymnal) }, `${sg.hymnal.name} ${sg.hymnal.number}`)] : null),
+      matchLine(sg.match),
       h('div', { class: 'song-sources' }, buttons)));
 }
 
 // ------------------------------------------------------------- synced lyrics (Phase 4)
 
-const LABEL_ORDER = ['I', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'PC', 'C', 'C2', 'B', 'T', 'E'];
 const MANUAL_SCROLL_MS = 5000; // spec 4.5: manual scrolling pauses auto-scroll this long
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 const userScrolls = new WeakMap(); // scroller -> when the user last scrolled it
 
-/** 'V2' -> "Verse 2", 'C' -> "Chorus", ... */
-export function sectionName(label) {
-  const m = /^V(\d)$/.exec(label || '');
-  if (m) return t('sectionVerse', { n: m[1] });
-  const key = { C: 'sectionChorus', C2: 'sectionChorus2', PC: 'sectionPreChorus', B: 'sectionBridge', T: 'sectionTag', I: 'sectionIntro', E: 'sectionEnding' }[label];
-  return key ? t(key) : label;
-}
 
 function watchUserScroll(scroller) {
   if (userScrolls.has(scroller)) return;
@@ -448,6 +541,9 @@ function watchUserScroll(scroller) {
 }
 
 /** Does this song detail have lyrics to show? */
+/** Song id → the lyrics language picked with the English / Nepali switch (this visit only). */
+const lyricsLangChoice = new Map();
+
 export const hasLyrics = (detail) => !!detail?.sections?.some((x) => x.lines.some((l) => l.trim()));
 
 /**
@@ -463,8 +559,12 @@ export function lyricsView(app, { track, detail, scroller }) {
     ? detail.sources.find((x) => x.id === track.youtube.sourceId)
     : detail.sources.find((x) => x.source === 'ainos' && x.track?.id === track.id);
   const langs = [...new Set(detail.sections.map((x) => x.language))];
-  const timing = source?.timings?.find((x) => x.language === getLang() && langs.includes(x.language)) || source?.timings?.find((x) => langs.includes(x.language)) || null;
-  const lang = timing?.language || [getLang(), detail.language].find((l) => langs.includes(l)) || langs[0];
+  // The listener's pick from the English / Nepali switch, for this song.
+  const chosen = langs.includes(lyricsLangChoice.get(detail.id)) ? lyricsLangChoice.get(detail.id) : null;
+  const timing = chosen
+    ? source?.timings?.find((x) => x.language === chosen) || null
+    : source?.timings?.find((x) => x.language === getSongLang() && langs.includes(x.language)) || source?.timings?.find((x) => langs.includes(x.language)) || null;
+  const lang = chosen || timing?.language || [getSongLang(), detail.language].find((l) => langs.includes(l)) || langs[0];
   // A church's own text for a section wins over the global one.
   const byLabel = new Map();
   for (const x of detail.sections.filter((y) => y.language === lang)) if (!byLabel.has(x.label) || x.org_id) byLabel.set(x.label, x);
@@ -489,20 +589,60 @@ export function lyricsView(app, { track, detail, scroller }) {
       block.items.push(b);
     }
     const sung = new Set(timing.timings.map((x) => x.label));
-    const rest = [...byLabel.values()].filter((x) => !sung.has(x.label)).sort((a, b) => LABEL_ORDER.indexOf(a.label) - LABEL_ORDER.indexOf(b.label));
+    const rest = [...byLabel.values()].filter((x) => !sung.has(x.label)).sort((a, b) => SECTION_ORDER.indexOf(a.label) - SECTION_ORDER.indexOf(b.label));
     if (rest.length) {
       more = h('section', { class: 'lyrics-more' }, h('h3', {}, t('lyricsMoreVerses')),
         rest.map((x) => sectionEl(x.label, x.lines.map((l) => h('p', { class: 'lyric-static' }, l)))));
     }
   } else {
-    const arrangement = detail.arrangements.find((a) => a.org_id) || detail.arrangements.find((a) => a.name === 'All verses') || detail.arrangements[0];
+    const arrangement = detail.arrangements.find((a) => a.org_id && a.name === 'Default') || detail.arrangements.find((a) => a.name === 'All verses') || detail.arrangements[0];
     const order = (arrangement?.section_order || []).filter((l) => byLabel.has(l));
-    const labels = order.length ? order : [...byLabel.keys()].sort((a, b) => LABEL_ORDER.indexOf(a) - LABEL_ORDER.indexOf(b));
+    const labels = order.length ? order : [...byLabel.keys()].sort((a, b) => SECTION_ORDER.indexOf(a) - SECTION_ORDER.indexOf(b));
     for (const label of labels) blocks.push({ label, items: byLabel.get(label).lines.map((l) => h('p', { class: 'lyric-static' }, l)) });
   }
 
-  const el = h('div', { class: `lyrics${timing ? ' synced' : ''}` },
-    h('div', { class: 'lyrics-head' }, h('div', { class: 'rp-title' }, detail.title), h('p', { class: 'dim small' }, timing ? t('lyricsSyncedHint') : t('lyricsNotSynced'))),
+  // Tap-to-sync (spec 4.4) for leaders and admins: the lines in the order they are sung.
+  // That is the earlier sync's order when it covers every line shown, else the church's
+  // arrangement or the recording's (so lines missing from an earlier sync can be timed).
+  const syncHost = h('div', { class: 'lyrics-sync' });
+  if (source) {
+    const arrangement = detail.arrangements.find((a) => a.org_id && a.name === 'Default') || detail.arrangements.find((a) => a.name === 'Recording') || detail.arrangements.find((a) => a.name === 'All verses') || detail.arrangements[0];
+    const order = (arrangement?.section_order || []).filter((l) => byLabel.has(l));
+    const labels = order.length ? order : [...byLabel.keys()].sort((a, b) => SECTION_ORDER.indexOf(a) - SECTION_ORDER.indexOf(b));
+    const existing = timing ? timing.timings.filter((x) => byLabel.get(x.label)?.lines[x.line] != null) : [];
+    const timed = new Set(existing.map((x) => `${x.label}|${x.line}`));
+    const coversAll = existing.length > 0 && [...byLabel.values()].every((x) => x.lines.every((_, line) => timed.has(`${x.label}|${line}`)));
+    const syncLines = coversAll
+      ? existing.map((x) => ({ label: x.label, line: x.line, text: byLabel.get(x.label).lines[x.line] }))
+      : labels.flatMap((label) => byLabel.get(label).lines.map((text, line) => ({ label, line, text })));
+    // A church's own section text can only be synced for that church (the server checks the lines against it).
+    const lineOrgs = [...new Set(syncLines.map((x) => byLabel.get(x.label).org_id).filter(Boolean))];
+    if (syncLines.length) {
+      syncButton(app, {
+        track, sourceId: source.id, language: lang, lines: syncLines, existing, lineOrgs,
+        offsetMs: timing?.offset_ms || 0,
+        onSaved: () => { app.songDetails.delete(track.song_id); app.lyrics = null; app.renderRight(); },
+      }, syncHost);
+    }
+  }
+
+  // Songs with both English and Nepali lyrics get a switch between them.
+  const both = SONG_LANGUAGES.filter((l) => langs.includes(l.code));
+  const langSwitch = both.length < 2 ? null : h('div', { class: 'chips lyrics-lang', role: 'group', 'aria-label': t('lyricsLanguage') },
+    both.map((l) => h('button', { type: 'button', class: `chip${l.code === lang ? ' active' : ''}`, 'aria-pressed': String(l.code === lang), lang: l.code,
+      onclick: () => {
+        if (l.code === lang) return;
+        lyricsLangChoice.set(detail.id, l.code);
+        app.lyrics = null;
+        app.renderRight();
+      } }, l.native)));
+
+  // A church leader can also change the words their church sings (song-lyrics.js).
+  const editHost = h('div', { class: 'lyrics-sync' });
+  lyricsButton({ song: { id: detail.id, title: detail.title, language: detail.language }, detail,
+    onSaved: () => { app.songDetails.delete(track.song_id); app.lyrics = null; app.renderRight(); } }, editHost);
+  const el = h('div', { class: `lyrics${timing ? ' synced' : ''}`, lang },
+    h('div', { class: 'lyrics-head' }, h('div', { class: 'rp-title' }, detail.title), langSwitch, h('p', { class: 'dim small' }, timing ? t('lyricsSyncedHint') : t('lyricsNotSynced')), syncHost, editHost),
     h('div', { class: 'lyrics-lines' }, blocks.map((b) => sectionEl(b.label, b.items))),
     more);
 
@@ -597,7 +737,7 @@ export async function playlist(el, { id }, app) {
     el.append(recSection);
     const seed = p.tracks[0]?.id || app.player.track?.id;
     // Suggestions are extra: if they fail to load, the playlist still shows.
-    const radio = seed ? await api.get(`/api/radio/${seed}?lang=${encodeURIComponent(getLang())}`).catch(() => null) : null;
+    const radio = seed ? await api.get(`/api/radio/${seed}?lang=${encodeURIComponent(getSongLang())}`).catch(() => null) : null;
     if (radio) {
       const have = new Set(p.tracks.map((tr) => tr.id));
       const recs = radio.tracks.filter((tr) => !have.has(tr.id)).slice(0, 5);
@@ -615,7 +755,7 @@ export async function playlist(el, { id }, app) {
 }
 
 export async function mix(el, { id }, app) {
-  const lang = getLang();
+  const lang = getSongLang();
   const raw = await api.get(`/api/made-for-you/${id}?lang=${encodeURIComponent(lang)}`);
   const m = translateMix(raw, lang);
   const ctx = { uri: m.uri, title: m.title, tracks: m.tracks };
@@ -630,7 +770,7 @@ export async function mix(el, { id }, app) {
 }
 
 export async function radio(el, { id }, app) {
-  const r = await api.get(`/api/radio/${id}?lang=${encodeURIComponent(getLang())}`);
+  const r = await api.get(`/api/radio/${id}?lang=${encodeURIComponent(getSongLang())}`);
   const seedTrack = r.tracks[0];
   const title = seedTrack ? t('radioTitle', { title: seedTrack.title }) : r.title;
   const desc = seedTrack ? t('radioDesc', { title: seedTrack.title, artist: seedTrack.artist.name }) : r.description;
@@ -845,14 +985,17 @@ export async function settings(el, _p, app) {
 
   el.append(h('h2', { class: 'section', style: { 'font-size': '18px', 'margin-bottom': '10px' } }, t('accountSection')));
   el.append(row(`${me.display_name} (@${me.username})`, t('planDescription'), h('span', { class: 'chip active' }, t('planBadge'))));
+  if (!me.is_demo) el.append(...[...nameAndPassword(app), ...catalogAdminRows(app)].map((x) => row(x.title, x.desc, x.control)));
 
-  const langOptions = LANGUAGES.map((l) => [l.code, `${l.native} (${l.label})`]);
-  el.append(row(t('languageSettingTitle'), t('languageSettingDesc'), select(getLang(), langOptions, (v) => app.changeLanguage(v))));
+  const langOptions = SONG_LANGUAGES.map((l) => [l.code, l.code === 'en' ? l.label : `${l.native} (${l.label})`]);
+  el.append(row(t('languageSettingTitle'), t('languageSettingDesc'), select(getSongLang(), langOptions, (v) => app.changeLanguage(v))));
   if (!me.is_demo) try {
-    const bible = await api.get(`/api/scripture/versions?lang=${encodeURIComponent(getLang())}`);
+    const bible = await api.get('/api/scripture/versions');
     const auto = bible.fallback ? `${t('bibleVersionAuto')} (${bible.fallback.abbreviation})` : t('bibleVersionAuto');
     const options = [['', auto], ...bible.versions.map((v) => [String(v.id), `${v.abbreviation} · ${v.title}`])];
-    if (bible.selected && !bible.versions.some((v) => v.id === bible.selected)) options.push([String(bible.selected), String(bible.selected)]);
+    // Saved while using another language: label it by name (the server sends it), the bare id only if it couldn't.
+    const other = bible.selected_version;
+    if (bible.selected && !bible.versions.some((v) => v.id === bible.selected)) options.push([String(bible.selected), other ? `${other.abbreviation} · ${other.title}` : String(bible.selected)]);
     el.append(row(t('bibleVersionTitle'), t('bibleVersionDesc'), select(bible.selected ? String(bible.selected) : '', options, safely(async (v) => {
       await api.put('/api/me/bible-version', { version: v ? Number(v) : null });
       app.scriptureCards.clear();
@@ -877,4 +1020,5 @@ export async function settings(el, _p, app) {
   const out = h('button', { class: 'btn btn-ghost btn-sm' }, t('logoutTitle'));
   out.addEventListener('click', () => app.logout());
   el.append(row(t('logoutTitle'), t('logoutDesc'), out));
+  if (!me.is_demo) el.append(...sessionsAndDeletion(app).map((x) => row(x.title, x.desc, x.control)));
 }

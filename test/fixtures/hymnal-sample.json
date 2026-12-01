@@ -1,0 +1,27 @@
+{
+  "name": "नमुना भजनसंग्रह (Sample Hymnal)",
+  "language": "ne",
+  "permission": "Placeholder text written for Ainos tests and local trials. Not a real hymnal; never import it into production.",
+  "credit": "Placeholder words written for Ainos (not a real hymnal).",
+  "license": "CC BY-NC-ND 4.0",
+  "license_url": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "id": "sample-hymnal",
+  "hymns": [
+    {
+      "number": 1,
+      "title": "नमुना भजन एक",
+      "lyrics": "पद १\nयो पहिलो पदको पहिलो हरफ हो\nयो पहिलो पदको दोस्रो हरफ हो\nयो पहिलो पदको तेस्रो हरफ हो\nयो पहिलो पदको चौथो हरफ हो\n\nटेक\nयो टेकको पहिलो हरफ हो\nयो टेकको दोस्रो हरफ हो\n\nपद २\nयो दोस्रो पदको पहिलो हरफ हो\nयो दोस्रो पदको दोस्रो हरफ हो\nयो दोस्रो पदको तेस्रो हरफ हो\nयो दोस्रो पदको चौथो हरफ हो\n\nटेक"
+    },
+    {
+      "number": 2,
+      "title": "नमुना भजन दुई",
+      "author": "नमुना लेखक",
+      "lyrics": "पहिलो खण्डको पहिलो हरफ\nपहिलो खण्डको दोस्रो हरफ\n\nदोस्रो खण्डको पहिलो हरफ\nदोस्रो खण्डको दोस्रो हरफ\n\nतेस्रो खण्डको पहिलो हरफ\nतेस्रो खण्डको दोस्रो हरफ"
+    },
+    {
+      "number": 5,
+      "title": "नमुना भजन पाँच",
+      "lyrics": "पद १\nपाँचौँ भजनको पहिलो हरफ\nपाँचौँ भजनको दोस्रो हरफ\n\nकोरस\nकोरसको एउटै हरफ\n\nपद २\nपाँचौँ भजनको तेस्रो हरफ\nपाँचौँ भजनको चौथो हरफ\n\nकोरस"
+    }
+  ]
+}

@@ -36,6 +36,9 @@ function readLabel(line) {
   return { kind, n: m[2] ? Number(toAscii(m[2])) : null, repeat: m[3] ? Math.min(4, Math.max(1, Number(m[3]))) : 1 };
 }
 
+/** Section labels in the order they are shown. */
+export const SECTION_ORDER = ['I', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'PC', 'C', 'C2', 'B', 'T', 'E'];
+
 /** parseLyrics(text) → { sections: [{ label, lines, needsReview? }], arrangement: ['V1', 'C', ...] } */
 export function parseLyrics(text) {
   const blocks = String(text ?? '')
@@ -102,4 +105,26 @@ export function parseLyrics(text) {
     sections: sections.map((s) => (s.auto ? { label: s.label, lines: s.lines, needsReview: true } : { label: s.label, lines: s.lines })),
     arrangement: order.map((s) => s.label),
   };
+}
+
+// Label words lyricsText writes, which parseLyrics reads back as the same label.
+const TEXT_LABEL = { PC: 'Pre-chorus', C: 'Chorus', C2: 'Chorus 2', B: 'Bridge', T: 'Tag', E: 'Ending', I: 'Intro' };
+
+/**
+ * The paste text for saved sections, in sung order: each section once with its
+ * label, and a repeat as its label on its own line. parseLyrics(lyricsText(...))
+ * gives the same sections and arrangement back, so a church can edit what it saved.
+ * sections: [{ label, lines }]; arrangement: ['V1', 'C', ...] (sections it leaves out follow, in the given order).
+ */
+export function lyricsText(sections, arrangement = []) {
+  const byLabel = new Map(sections.map((s) => [s.label, s]));
+  const order = arrangement.filter((l) => byLabel.has(l));
+  for (const s of sections) if (!order.includes(s.label)) order.push(s.label);
+  const written = new Set();
+  return order.map((label) => {
+    const name = /^V\d$/.test(label) ? `Verse ${label.slice(1)}` : TEXT_LABEL[label] || label;
+    if (written.has(label)) return name;
+    written.add(label);
+    return [name, ...byLabel.get(label).lines].join('\n');
+  }).join('\n\n');
 }

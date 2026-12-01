@@ -24,6 +24,7 @@
 .ch-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .ch-card-head h2 { font-size: 20px; font-weight: 800; }
 .ch-card-head p { margin: 4px 0 0; }
+.ch-card-head > .btn, .ch-card-head > a.btn { flex: none; white-space: nowrap; }
 .ch-count { display: inline-block; min-width: 24px; padding: 1px 8px; border-radius: 999px; background: var(--panel-3); color: var(--text-2); font-size: 12px; font-weight: 700; vertical-align: middle; text-align: center; }
 .ch-count:empty { display: none; }
 
@@ -70,7 +71,7 @@
   box-shadow: 0 0 0 1px rgb(255 255 255 / .08); transition: box-shadow .15s;
 }
 .ch-slide.hl .ch-screen { box-shadow: 0 0 0 2px var(--accent); }
-.ch-screen .st-lines { font-weight: 600; line-height: 1.25; max-height: 100%; overflow: hidden; }
+.ch-screen .st-lines { font-weight: 600; line-height: 1.25; max-height: 100%; overflow: hidden; padding-block: .15em; }
 .ch-screen.fs-xl .st-title { font-size: 9cqw; font-weight: 800; line-height: 1.1; }
 .ch-screen .st-sub { font-size: 4.2cqw; color: rgb(255 255 255 / .6); }
 .ch-screen.fs-l .st-lines { font-size: 6.4cqw; }
@@ -183,3 +184,75 @@
 .ch-setlist .icon-btn { margin-right: 6px; }
 .ch-nochurch { max-width: 640px; }
 .ch-create { margin-top: 12px; max-width: 420px; }
+
+/* Members, invites and the church demo's role preview */
+.ch-member { padding: 6px 6px 6px 12px; }
+.ch-member .ch-row-title, .ch-member .ch-row-main { flex: 1; min-width: 0; }
+.ch-invites { margin-top: 18px; display: flex; flex-direction: column; gap: 8px; }
+.ch-invite-new { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ch-invite-made { padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.ch-invite-made p { margin: 0 0 8px; }
+.ch-invite-copy { display: flex; gap: 8px; }
+.ch-preview { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 14px; border-radius: 10px; border: 1px dashed var(--line); background: var(--panel); }
+.ch-preview-label { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Add song → Hymnbook (spec 5.8): tabs, the script choice, hymn numbers as art. */
+.ch-pick-tabs { margin: 0 0 12px; }
+.ch-pick-pane { display: flex; flex-direction: column; gap: 10px; }
+.ch-pick-pane .ch-modal-intro { margin: 0; }
+.ch-pick-script { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; }
+.ch-pick-script .chips { margin: 0; }
+.ch-pick-note:empty { display: none; }
+.ch-art-hymn { background: var(--panel-3); color: var(--text); font-weight: 800; font-size: 14px; font-variant-numeric: tabular-nums; }
+.ch-script { flex: none; max-width: 16em; background: var(--panel-3); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font: inherit; font-size: 13px; }
+.ch-screen .st-roman { display: block; font-size: .72em; font-weight: 500; color: rgb(255 255 255 / .7); line-height: 1.2; margin-bottom: .25em; }
+@media (max-width: 640px) {
+  .ch-row:has(.ch-script) { flex-wrap: wrap; }
+  .ch-script { order: 5; margin-left: 46px; }
+}
+.ch-credit { margin: 2px 0 8px; font-size: 12px; }
+.ch-credit a { color: inherit; text-decoration: underline; }
+.ch-pick-credit:empty { display: none; }
+
+/* Church settings and activity (church-admin.js) */
+.ch-set { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; }
+.ch-set + .ch-set { border-top: 1px solid var(--line); }
+.ch-set > .btn, .ch-set > select { flex: none; }
+.ch-log-box summary { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; padding: 6px 0; border-radius: 6px; }
+.ch-log-box summary .icon { width: 18px; height: 18px; color: var(--accent); }
+.ch-log { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; }
+.ch-log li { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--line); }
+.ch-log time { flex: none; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .ch-set, .ch-log li { flex-wrap: wrap; gap: 6px 12px; }
+}
+
+/* Songs and arrangements (church-songs.js) */
+.ch-songs-head { display: flex; flex-direction: column; gap: 6px; }
+.ch-back { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; color: var(--text-2); font-weight: 600; font-size: 14px; }
+.ch-back .icon { width: 18px; height: 18px; }
+.ch-songs-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.ch-songs-title p { margin: 0; }
+.ch-song-actions, .ch-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.ch-tags:not(:empty) { margin-top: 8px; }
+.ch-songs { display: flex; flex-direction: column; gap: 12px; }
+.ch-songs .chips { margin: 0; }
+.ch-songs .chip.active .ch-count { background: transparent; color: inherit; }
+.ch-song .ch-tag { margin-right: 10px; }
+.ch-card-link { margin-bottom: 0; align-items: center; }
+a.ch-row-title { color: inherit; }
+.ch-words { columns: 2 260px; column-gap: 28px; }
+.ch-words section { break-inside: avoid; margin-bottom: 18px; }
+.ch-words h3 { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); margin: 0 0 4px; }
+.ch-words p { margin: 0; line-height: 1.5; }
+.ch-arr-order { color: var(--text-2); font-size: 13px; line-height: 1.4; }
+.ch-member .ch-row-title .ch-pill { margin-left: 8px; }
+.ch-arr-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.ch-arr-list .icon-btn { flex: none; width: 30px; height: 30px; }
+.ch-arr-list .icon-btn:disabled { opacity: .3; }
+.ch-field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 640px) {
+  .ch-song { flex-wrap: wrap; }
+  .ch-song .ch-tag { margin: 0 0 8px 12px; }
+  .ch-song a { flex-basis: 100%; }
+}

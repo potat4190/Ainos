@@ -50,7 +50,7 @@ export class ConnectHub {
   }
 
   /** Attach an SSE stream for a device. */
-  open(userId, req, res, { id, name, type }) {
+  open(userId, req, res, { id, name, type, session = null }) {
     if (!/^[\w-]{6,64}$/.test(id || '')) throw new HttpError(400, 'Invalid device_id');
     const u = this.#user(userId);
     const old = u.devices.get(id);
@@ -62,7 +62,7 @@ export class ConnectHub {
       'X-Accel-Buffering': 'no',
     });
     res.write('retry: 3000\n\n');
-    const device = { id, name: String(name || 'Web Player').slice(0, 40), type: ['computer', 'smartphone', 'tablet', 'speaker'].includes(type) ? type : 'computer', res, volume: 1, connectedAt: Date.now() };
+    const device = { id, name: String(name || 'Web Player').slice(0, 40), type: ['computer', 'smartphone', 'tablet', 'speaker'].includes(type) ? type : 'computer', res, session, volume: 1, connectedAt: Date.now() };
     u.devices.set(id, device);
     this.#send(res, 'hello', { device_id: id, active_device_id: u.activeId, state: u.state });
     this.#broadcastDevices(userId);
@@ -119,6 +119,29 @@ export class ConnectHub {
     this.#send(to.res, 'take_over', { state, play });
     this.#broadcastDevices(userId);
     return { ok: true, active_device_id: to.id };
+  }
+
+  /** Close every stream of a user (logged out everywhere, or the account is gone). */
+  drop(userId) {
+    const u = this.users.get(userId);
+    if (!u) return;
+    const streams = [...u.devices.values()];
+    u.devices.clear(); // first, so each stream's 'close' handler finds nothing to announce
+    this.users.delete(userId);
+    for (const d of streams) { try { d.res.end(); } catch { /* ignore */ } }
+  }
+
+  /**
+   * Close the streams whose session is over: signed out, expired, or ended by
+   * another server. `liveSessions(tokens)` → a Set of those still good.
+   */
+  async dropEnded(liveSessions) {
+    const streams = [...this.users.values()].flatMap((u) => [...u.devices.values()]).filter((d) => d.session);
+    if (!streams.length) return 0;
+    const live = await liveSessions([...new Set(streams.map((d) => d.session))]);
+    const ended = streams.filter((d) => !live.has(d.session));
+    for (const d of ended) { try { d.res.end(); } catch { /* ignore */ } } // its 'close' handler tells the other devices
+    return ended.length;
   }
 
   stats() {
