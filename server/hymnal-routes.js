@@ -5,8 +5,9 @@
 import { HttpError, sendJson } from './http.js';
 import { memberOrgIds } from './orgs.js';
 import { int } from './validate.js';
-import { userHymnals, userHymnal, hymnalEntries } from './hymnals.js';
+import { userHymnals, userHymnal, hymnalEntries, cleared } from './hymnals.js';
 import { songLyrics } from './listener-routes.js';
+import { songAttribution } from './attribution.js';
 
 const notFound = (what) => new HttpError(404, `${what} not found`, 'not_found');
 
@@ -32,13 +33,17 @@ export function register({ r, store, auth, catalog }) {
     const hymnal = await userHymnal(store, orgIds, params.id);
     if (!hymnal) throw notFound('Hymnbook');
     const number = int(params.number, { name: 'number', min: 1, max: 9999 });
+    // A hymn held back as restricted isn't in the book, and paging steps over it.
     const entry = await store.get(`SELECT s.id, s.title, s.artist, s.language, s.org_id FROM hymnal_entries e JOIN songs s ON s.id = e.song_id
-      WHERE e.hymnal_id = ? AND e.number = ?`, [hymnal.id, number]);
+      WHERE e.hymnal_id = ? AND e.number = ? AND ${cleared('s')}`, [hymnal.id, number]);
     if (!entry || (entry.org_id !== null && !orgIds.includes(entry.org_id))) throw notFound('Hymn');
-    const [prev, next, lyrics] = await Promise.all([
-      store.get('SELECT max(number) AS n FROM hymnal_entries WHERE hymnal_id = ? AND number < ?', [hymnal.id, number]),
-      store.get('SELECT min(number) AS n FROM hymnal_entries WHERE hymnal_id = ? AND number > ?', [hymnal.id, number]),
+    const page = (fn, op) => store.get(`SELECT ${fn}(e.number) AS n FROM hymnal_entries e JOIN songs s ON s.id = e.song_id
+      WHERE e.hymnal_id = ? AND e.number ${op} ? AND ${cleared('s')}`, [hymnal.id, number]);
+    const [prev, next, lyrics, attribution] = await Promise.all([
+      page('max', '<'),
+      page('min', '>'),
       songLyrics(store, catalog, entry.id, user),
+      songAttribution(store, entry.id, orgIds, { prefer: hymnal.id }),
     ]);
     sendJson(res, 200, {
       hymnal, number,
@@ -46,6 +51,7 @@ export function register({ r, store, auth, catalog }) {
       next: next?.n == null ? null : Number(next.n),
       song: { id: entry.id, title: entry.title, artist: entry.artist, language: entry.language },
       org_song: entry.org_id !== null, // a church's own hymn, not the catalog's
+      attribution, // its book, number, writers and rights (server/attribution.js)
       ...lyrics,
     });
   }));

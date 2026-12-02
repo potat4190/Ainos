@@ -18,6 +18,7 @@ import { requireRole, orgTx } from './orgs.js';
 import { limitKey } from './demo.js';
 import { SONG_LANGUAGES } from './languages.js';
 import { orgHymnal, hymnNumbers, slideHymns, songOpen, visibleTo } from './hymnals.js';
+import { songAttribution } from './attribution.js';
 import { SECTION_ORDER } from '../public/js/lyrics-parse.js';
 import { inScript, SCRIPTS } from '../public/js/translit.js';
 import { LIMITS, bad, notFound, idParam, optionalId, splitLines, parseJson, checkedLyrics } from './church-common.js';
@@ -209,6 +210,7 @@ export function register({ r, store, auth, catalog }) {
       arrangements: arrangements.map(arrangementDto),
       sources: sources.map(sourceDto),
       uses: Number(n),
+      attribution: await songAttribution(store, song.id, [orgId]), // its book, number, writers and rights (server/attribution.js)
     };
   }
 

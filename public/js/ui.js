@@ -91,12 +91,12 @@ export function img(src, cls = 'art', alt = '') {
   return h('img', { src, class: cls, alt, loading: 'lazy', decoding: 'async' });
 }
 
-/** 2x2 mosaic of covers, like generated playlist artwork. */
+/** 2x2 mosaic of covers, like generated playlist artwork; an icon when there are none (an empty playlist, or one of YouTube songs only). */
 export function mosaic(covers, cls = 'art') {
   const list = (covers || []).filter(Boolean);
   if (list.length >= 4) return h('div', { class: `${cls} mosaic` }, list.slice(0, 4).map((c) => h('img', { src: c, alt: '', loading: 'lazy' })));
   if (list.length) return h('div', { class: `${cls} mosaic single` }, h('img', { src: list[0], alt: '', loading: 'lazy' }));
-  return h('div', { class: `${cls} mosaic single` });
+  return h('div', { class: `${cls} mosaic single mosaic-empty` }, icon('queue'));
 }
 
 export function likedArt(cls = 'art') {

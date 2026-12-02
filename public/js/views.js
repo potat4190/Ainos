@@ -8,7 +8,9 @@ import { SECTION_ORDER } from './lyrics-parse.js';
 import { h, icon, clear, img, mosaic, likedArt, fmtTime, fmtDuration, fmtNumber, fmtBytes, timeAgo, toast, showMenu, promptDialog, safely } from './ui.js';
 import { renderMarkdown } from './markdown.js';
 import { LOUDNESS_TARGETS } from './player.js';
+import { playableFirst, isRefused } from './youtube.js';
 import { CROSSFADE_CHOICES } from './crossfade.js';
+import { hymnAttribution } from './hymn-attribution.js';
 import { SONG_LANGUAGES, UI_LOCALE, getSongLang, t, langDisplayName, translateEditorial, translateMix, translateGenre, errorText, sectionName } from './i18n.js';
 
 const coarse = matchMedia('(pointer: coarse)').matches;
@@ -17,7 +19,11 @@ const localTimeZone = () => { try { return Intl.DateTimeFormat().resolvedOptions
 
 // ------------------------------------------------------------- components
 
-/** Spotify-style track table. ctx = { uri, title, tracks } is what gets played. */
+/**
+ * Spotify-style track table. ctx = { uri, title, tracks } is what gets played.
+ * A row can be a YouTube song (tr.youtube): YouTube's thumbnail and title as
+ * they are, its song's page instead of an artist and an album.
+ */
 export function trackList(app, tracks, ctx, opts = {}) {
   const { showAlbum = true, showCover = true, playlist = null, extra = null } = opts;
   rememberTracks(tracks);
@@ -29,38 +35,39 @@ export function trackList(app, tracks, ctx, opts = {}) {
   let dragFrom = null;
   tracks.forEach((tr, i) => {
     const play = () => app.player.playContext(ctx, i);
-    const likeBtn = h('button', { class: `icon-btn${app.isLiked(tr.id) ? ' on' : ''}`, 'aria-label': app.isLiked(tr.id) ? t('removeFromLiked') : t('saveToLiked'), dataset: { likeId: tr.id } }, icon(app.isLiked(tr.id) ? 'heart-fill' : 'heart'));
-    likeBtn.addEventListener('click', (e) => { e.stopPropagation(); app.toggleLike(tr); });
-    const moreBtn = h('button', { class: 'icon-btn', 'aria-label': t('moreOptionsFor', { title: tr.title }) }, icon('more'));
-    moreBtn.addEventListener('click', (e) => { e.stopPropagation(); app.trackMenu(tr, e, { playlist, position: tr.position, count: tracks.length }); });
+    const menu = { playlist, position: tr.position, prev: tracks[i - 1]?.position ?? null, next: tracks[i + 1]?.position ?? null };
+    const stop = (e) => e.stopPropagation();
+    const cover = tr.youtube ? img(tr.youtube.thumbnail, 'yt-thumb') : img(tr.album.cover, 'art');
+    const sub = tr.youtube ? [tr.artist.name, t('sourceYouTube')].filter(Boolean).join(' · ') : h('a', { href: `#/artist/${tr.artist.id}`, onclick: stop }, tr.artist.name);
+    const album = tr.youtube ? h('a', { href: `#/song/${tr.song_id}`, onclick: stop }, tr.youtube.title) : h('a', { href: `#/album/${tr.album.id}`, onclick: stop }, tr.album.title);
 
     const row = h('div', { class: 'tl-row', role: 'listitem', tabindex: '0', dataset: { trackId: tr.id, ctx: ctx.uri || '' } },
       h('div', { class: 'tl-num' }, h('span', { class: 'n' }, String(i + 1)), h('button', { class: 'play-small', 'aria-label': t('playTitle', { title: tr.title }), onclick: (e) => { e.stopPropagation(); play(); } }, icon('play'))),
       h('div', { class: 'tl-main' },
-        showCover ? img(tr.album.cover, 'art') : null,
+        showCover ? cover : null,
         h('div', { class: 'tl-title' },
           h('span', { class: 'tl-title-text' }, tr.title),
-          h('div', { class: 'tl-sub' }, h('a', { href: `#/artist/${tr.artist.id}`, onclick: (e) => e.stopPropagation() }, tr.artist.name)))),
-      showAlbum ? h('div', { class: 'tl-album' }, extra?.cell ? extra.cell(tr) : h('a', { href: `#/album/${tr.album.id}`, onclick: (e) => e.stopPropagation() }, tr.album.title)) : null,
-      h('div', { class: 'tl-end' }, likeBtn, h('span', { class: 'dur' }, fmtTime(tr.duration_ms)), moreBtn));
+          h('div', { class: 'tl-sub' }, sub))),
+      showAlbum ? h('div', { class: 'tl-album' }, extra?.cell ? extra.cell(tr) : album) : null,
+      h('div', { class: 'tl-end' }, app.likeButton(tr), h('span', { class: 'dur' }, tr.duration_ms ? fmtTime(tr.duration_ms) : '–'), app.moreButton(tr, menu)));
 
     row.addEventListener('dblclick', play);
     if (coarse) row.addEventListener('click', play);
     // Only the row itself: Enter on its Like / More buttons must not also start the song.
     row.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === row) play(); });
-    row.addEventListener('contextmenu', (e) => { e.preventDefault(); app.trackMenu(tr, e, { playlist, position: tr.position, count: tracks.length }); });
+    row.addEventListener('contextmenu', (e) => { e.preventDefault(); app.trackMenu(tr, e, menu); });
 
     if (playlist?.is_owner) {
       row.draggable = true;
-      row.addEventListener('dragstart', (e) => { dragFrom = i; e.dataTransfer.effectAllowed = 'move'; });
+      row.addEventListener('dragstart', (e) => { dragFrom = tr.position; e.dataTransfer.effectAllowed = 'move'; });
       row.addEventListener('dragover', (e) => { if (dragFrom !== null) { e.preventDefault(); row.classList.add('dragover'); } });
       row.addEventListener('dragleave', () => row.classList.remove('dragover'));
       row.addEventListener('drop', safely(async (e) => {
         e.preventDefault();
         row.classList.remove('dragover');
-        if (dragFrom === null || dragFrom === i) return;
+        if (dragFrom === null || dragFrom === tr.position) return;
         const from = dragFrom; dragFrom = null;
-        await api.post(`/api/playlists/${playlist.id}/move`, { from, to: i });
+        await api.post(`/api/playlists/${playlist.id}/move`, { from, to: tr.position });
         app.refresh();
       }));
       row.addEventListener('dragend', () => { dragFrom = null; });
@@ -120,7 +127,10 @@ function playFab(app, getCtx, label = t('play')) {
   return b;
 }
 
-function downloadBtn(app, tracks) {
+/** Download a list's tracks; its YouTube songs play only in YouTube's player, so a list of nothing else has no button. */
+function downloadBtn(app, list) {
+  const tracks = list.filter((x) => !x.youtube);
+  if (!tracks.length) return null;
   const all = () => tracks.length && tracks.every((t) => app.player.downloads[t.id]);
   const b = h('button', { class: `icon-btn${all() ? ' liked' : ''}`, 'aria-label': all() ? t('removeDownload') : t('download') }, icon(all() ? 'check' : 'download'));
   b.addEventListener('click', async () => {
@@ -459,6 +469,9 @@ export async function song(el, { id }, app) {
     el.append(presentHost);
   }
   el.append(scriptureCard(s.id));
+  // Its credits (a hymn's book and number, writer, translator, rights): only what is known.
+  const credits = hymnAttribution(s.attribution, { language: s.language });
+  if (credits) el.append(credits);
   const admin = catalogAdminCard(app, { song: s, videos, onChange: () => { app.songDetails?.delete(s.id); app.scriptureCards?.delete(s.id); app.route(); } });
   if (admin) el.append(admin);
 }
@@ -492,28 +505,32 @@ function songbookResult(sg) {
 /**
  * One song from search (spec 3.3) with each way to play it: Ainos recordings,
  * and official YouTube videos shown with YouTube's own title and thumbnail,
- * unmodified. The song record (title, artist) is Ainos's.
+ * unmodified. The song record (title, artist) is Ainos's. Videos YouTube
+ * refused in this browser lately come last, marked.
  */
 function songResult(app, sg) {
-  const video = sg.sources.find((x) => x.source === 'youtube');
-  const native = sg.sources.find((x) => x.source === 'ainos');
+  const sources = playableFirst(sg.sources);
+  const video = sources.find((x) => x.source === 'youtube');
+  const native = sources.find((x) => x.source === 'ainos');
   const art = video
     ? h('img', { class: 'yt-thumb', src: video.youtube.thumbnail, alt: '', loading: 'lazy', decoding: 'async' })
     : img(native.track.album.cover, 'art');
-  const buttons = sg.sources.map((src) => {
+  const buttons = sources.map((src) => {
     if (src.source === 'youtube') {
       const y = src.youtube;
+      const item = youtubeTrack(sg, src);
       const play = h('button', { class: 'source-btn', type: 'button', 'aria-label': t('playTitle', { title: y.title }), onclick: () => app.playYouTube(sg, src) },
         icon('play'), h('span', { class: 'source-name' }, y.title),
-        h('span', { class: 'dim' }, [y.channelTitle, KIND_KEYS[src.kind] ? t(KIND_KEYS[src.kind]) : null, t('sourceYouTube')].filter(Boolean).join(' · ')));
+        h('span', { class: 'dim' }, [y.channelTitle, KIND_KEYS[src.kind] ? t(KIND_KEYS[src.kind]) : null, t('sourceYouTube'), isRefused(y.videoId) ? t('ytRefusedHere') : null].filter(Boolean).join(' · ')));
       // Videos share the one queue with native songs (spec 3.4).
       const queue = h('button', { class: 'icon-btn source-queue', type: 'button', 'aria-label': `${t('addToQueue')}: ${y.title}`, title: t('addToQueue'),
-        onclick: () => { app.player.addToQueue(youtubeTrack(sg, src)); toast(t('addedToQueueToast')); } }, icon('queue'));
-      return h('div', { class: 'source-row' }, play, queue);
+        onclick: () => { app.player.addToQueue(item); toast(t('addedToQueueToast')); } }, icon('queue'));
+      return h('div', { class: 'source-row' }, play, h('div', { class: 'source-actions' }, app.likeButton(item), queue, app.moreButton(item)));
     }
-    return h('button', { class: 'source-btn', type: 'button', 'aria-label': t('playTitle', { title: src.track.title }),
+    const play = h('button', { class: 'source-btn', type: 'button', 'aria-label': t('playTitle', { title: src.track.title }),
       onclick: () => app.player.playContext({ uri: `ainos:song:${sg.id}`, title: sg.name, tracks: [src.track] }, 0) },
     icon('play'), h('span', { class: 'source-name' }, t('sourceNative')), h('span', { class: 'dim' }, `${src.track.artist.name} · ${fmtTime(src.track.duration_ms)}`));
+    return h('div', { class: 'source-row' }, play, h('div', { class: 'source-actions' }, app.likeButton(src.track), app.moreButton(src.track)));
   });
   return h('div', { class: 'song-result', role: 'listitem' }, art,
     h('div', { class: 'song-result-main' },
@@ -644,7 +661,8 @@ export function lyricsView(app, { track, detail, scroller }) {
   const el = h('div', { class: `lyrics${timing ? ' synced' : ''}`, lang },
     h('div', { class: 'lyrics-head' }, h('div', { class: 'rp-title' }, detail.title), langSwitch, h('p', { class: 'dim small' }, timing ? t('lyricsSyncedHint') : t('lyricsNotSynced')), syncHost, editHost),
     h('div', { class: 'lyrics-lines' }, blocks.map((b) => sectionEl(b.label, b.items))),
-    more);
+    more,
+    hymnAttribution(detail.attribution, { language: detail.language, compact: true }));
 
   let current = -2;
   let paused = false;
@@ -717,7 +735,7 @@ export async function playlist(el, { id }, app) {
   if (p.is_owner) { title.style.cursor = 'pointer'; title.addEventListener('click', edit); }
   el.append(pageHead({
     art: mosaic(p.covers), kind: p.editorial ? t('ainosPlaylist') : p.is_public ? t('publicPlaylist') : t('privatePlaylist'), title, desc: p.description, color: p.color,
-    facts: facts(h('b', {}, p.owner.name), `${t('songsCount', { n: p.tracks.length })}${p.tracks.length ? ', ' + fmtDuration(p.duration_ms) : ''}`),
+    facts: facts(h('b', {}, p.owner.name), `${t('songsCount', { n: p.tracks.length })}${p.duration_ms ? ', ' + fmtDuration(p.duration_ms) : ''}`),
   }));
   const menu = [
     { label: t('addToQueue'), icon: 'queue', onClick: () => { p.tracks.forEach((tr) => app.player.addToQueue(tr)); toast(t('addedToQueueToast')); } },
@@ -735,7 +753,7 @@ export async function playlist(el, { id }, app) {
     el.append(h('p', { class: 'dim small', style: { 'margin-top': '10px' } }, t('dragTip')));
     const recSection = h('div');
     el.append(recSection);
-    const seed = p.tracks[0]?.id || app.player.track?.id;
+    const seed = p.tracks.find((tr) => !tr.youtube)?.id || app.player.track?.id;
     // Suggestions are extra: if they fail to load, the playlist still shows.
     const radio = seed ? await api.get(`/api/radio/${seed}?lang=${encodeURIComponent(getSongLang())}`).catch(() => null) : null;
     if (radio) {

@@ -3,6 +3,7 @@
 import { toUri, fold, searchText, words } from './util.js';
 import { inList } from './store.js';
 import { THEMES } from './songs.js';
+import { songOpen } from './hymnals.js';
 
 const TRACK_SELECT = `
   SELECT t.id, t.title, t.track_no, t.duration_ms, t.genre, t.language, t.tempo, t.key, t.mode,
@@ -38,6 +39,42 @@ export function trackDto(r) {
 
 const round = (v, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 
+// ---- YouTube videos next to tracks (playlists, Liked Songs, the queue) ----
+// A video goes by "yt:<song_sources id>" wherever a track goes by its id.
+const VIDEO_ID = /^yt:(.{1,64})$/s;
+/** The song_sources id in a "yt:…" id, or null for a track id. */
+export const videoSourceId = (id) => VIDEO_ID.exec(id)?.[1] ?? null;
+
+// x is a row with a source_id: an entry of a playlist or of Liked Songs.
+const VIDEO_COLUMNS = `ss.id AS source_id, ss.youtube_video_id, s.id AS song_id, s.title, s.artist, s.language,
+  y.title AS yt_title, y.channel_title AS yt_channel, y.thumbnail_url AS yt_thumb, y.duration_ms AS yt_duration`;
+const VIDEO_JOINS = `JOIN song_sources ss ON ss.id = x.source_id JOIN songs s ON s.id = ss.song_id
+  JOIN youtube_video_cache y ON y.video_id = ss.youtube_video_id`;
+
+/**
+ * SQL condition for VIDEO_JOINS: a video these churches' people may see and
+ * play now. The rules of sourcesBySong and GET /api/sources/:id together, so
+ * a public playlist never shows someone a song that isn't theirs to see.
+ */
+function videoShown(orgIds) {
+  const open = songOpen('s', orgIds);
+  const own = orgIds.length ? ` OR s.org_id IN (${inList(orgIds)})` : '';
+  return {
+    sql: `ss.source = 'youtube' AND ss.available = 1 AND y.embeddable = 1 AND y.title <> '' AND (s.org_id IS NULL${own}) AND ${open.sql}`,
+    params: [...orgIds, ...open.params],
+  };
+}
+
+/** A video as the player takes it: the song's own title and artist, YouTube's in `youtube`. Same shape as youtubeTrack() in public/js/api.js. */
+export function videoDto(r) {
+  const duration = r.yt_duration ?? null;
+  return {
+    id: `yt:${r.source_id}`, title: r.title, artist: { id: null, name: r.artist }, album: { id: null, title: '', cover: r.yt_thumb },
+    duration_ms: duration ?? 0, song_id: r.song_id, language: r.language,
+    youtube: { videoId: r.youtube_video_id, title: r.yt_title, channelTitle: r.yt_channel, thumbnail: r.yt_thumb, duration_ms: duration, sourceId: r.source_id },
+  };
+}
+
 // ---- search: prefix matching over title/subtitle words, titles weigh 5x ----
 export { words };
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -69,6 +106,46 @@ export class Catalog {
     const rows = await this.store.all(`${TRACK_SELECT} WHERE t.id IN (${inList(ids)})`, ids);
     const byId = new Map(rows.map((r) => [r.id, trackDto(r)]));
     return ids.map((id) => byId.get(id)).filter(Boolean);
+  }
+
+  /** YouTube videos by song_sources id, in order: those these churches' people may see and play now. */
+  async videosByIds(sourceIds, orgIds, store = this.store) {
+    if (!sourceIds.length) return [];
+    const shown = videoShown(orgIds);
+    const rows = await store.all(`SELECT ${VIDEO_COLUMNS} FROM (SELECT id AS source_id FROM song_sources WHERE id IN (${inList(sourceIds)})) x ${VIDEO_JOINS} WHERE ${shown.sql}`,
+      [...sourceIds, ...shown.params]);
+    const byId = new Map(rows.map((r) => [r.source_id, videoDto(r)]));
+    return sourceIds.map((id) => byId.get(id)).filter(Boolean);
+  }
+
+  /** Tracks and videos ("yt:…") by id, in order. */
+  async itemsByIds(ids, orgIds) {
+    const [tracks, videos] = await Promise.all([
+      this.tracksByIds(ids.filter((id) => !videoSourceId(id))),
+      this.videosByIds(ids.map(videoSourceId).filter(Boolean), orgIds),
+    ]);
+    const byId = new Map([...tracks, ...videos].map((x) => [x.id, x]));
+    return ids.map((id) => byId.get(id)).filter(Boolean);
+  }
+
+  /** Someone's Liked Songs, newest first, each with added_at. */
+  async liked(userId, orgIds) {
+    const shown = videoShown(orgIds);
+    const [rows, videoRows] = await Promise.all([
+      this.store.all('SELECT track_id, added_at FROM liked_tracks WHERE user_id = ?', [userId]),
+      this.store.all(`SELECT x.added_at, ${VIDEO_COLUMNS} FROM liked_sources x ${VIDEO_JOINS} WHERE x.user_id = ? AND ${shown.sql}`, [userId, ...shown.params]),
+    ]);
+    const addedAt = new Map(rows.map((r) => [r.track_id, r.added_at]));
+    const tracks = await this.tracksByIds([...addedAt.keys()]);
+    return [...tracks.map((x) => ({ ...x, added_at: addedAt.get(x.id) })), ...videoRows.map((r) => ({ ...videoDto(r), added_at: r.added_at }))]
+      .sort((a, b) => b.added_at - a.added_at || (a.id < b.id ? -1 : 1));
+  }
+
+  /** How many videos of someone's Liked Songs show now. */
+  async likedVideoCount(userId, orgIds) {
+    const shown = videoShown(orgIds);
+    const row = await this.store.get(`SELECT COUNT(*) AS n FROM liked_sources x ${VIDEO_JOINS} WHERE x.user_id = ? AND ${shown.sql}`, [userId, ...shown.params]);
+    return Number(row.n);
   }
 
   async track(id) {
@@ -160,14 +237,22 @@ export class Catalog {
     return this.store.get('SELECT p.*, u.display_name AS owner_name FROM playlists p LEFT JOIN users u ON u.id = p.owner_id WHERE p.id = ?', [id]);
   }
 
-  async playlist(id) {
+  /**
+   * A playlist as these churches' people see it: its tracks and videos in
+   * order. Positions skip a number where a video isn't available now.
+   */
+  async playlist(id, orgIds) {
     const r = await this.playlistRow(id);
     if (!r) return null;
-    const [rows, [summary]] = await Promise.all([
-      this.store.all(`SELECT pt.position, pt.added_at, x.* FROM playlist_tracks pt JOIN (${TRACK_SELECT}) x ON x.id = pt.track_id WHERE pt.playlist_id = ? ORDER BY pt.position`, [id]),
+    const shown = videoShown(orgIds);
+    const [rows, videoRows, [summary]] = await Promise.all([
+      this.store.all(`SELECT pt.position, pt.added_at, x.* FROM playlist_tracks pt JOIN (${TRACK_SELECT}) x ON x.id = pt.track_id WHERE pt.playlist_id = ?`, [id]),
+      this.store.all(`SELECT x.position, x.added_at, ${VIDEO_COLUMNS} FROM playlist_tracks x ${VIDEO_JOINS} WHERE x.playlist_id = ? AND ${shown.sql}`, [id, ...shown.params]),
       this.playlistSummaries([r]),
     ]);
-    const tracks = rows.map((row) => ({ ...trackDto(row), position: row.position, added_at: row.added_at }));
+    const tracks = [...rows.map((row) => ({ ...trackDto(row), position: row.position, added_at: row.added_at })),
+      ...videoRows.map((row) => ({ ...videoDto(row), position: row.position, added_at: row.added_at }))]
+      .sort((a, b) => a.position - b.position);
     return { ...summary, tracks, duration_ms: tracks.reduce((s, t) => s + t.duration_ms, 0) };
   }
 

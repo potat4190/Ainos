@@ -20,6 +20,8 @@ import { importVideo, hideVideo } from '../server/youtube-import.js';
 import { thumbnailUrl } from '../server/youtube.js';
 import { deleteAccount } from '../server/account-routes.js';
 import { importHymnal, removeHymnal, hymnSongId } from '../server/hymnal-import.js';
+import { ATTRIBUTION_FIELDS } from '../server/attribution.js';
+import { songOpen } from '../server/hymnals.js';
 import { parseHymnLinks, linkHymns } from '../server/hymn-links.js';
 import { Catalog } from '../server/catalog.js';
 import { createSearch } from '../server/search.js';
@@ -408,6 +410,56 @@ test('the hymnbook on Postgres: setlist items gain their script column, and a hy
   assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM hymnals WHERE id = 'sample-hymnal'"), 0);
 });
 
+test('hymn credits on an existing database: the songs columns arrive with their check, hold what an import writes, and outlive a deploy', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  // A database from before the credits.
+  await pg.db.exec(`ALTER TABLE songs ${ATTRIBUTION_FIELDS.map((c) => `DROP COLUMN ${c}`).join(', ')}`);
+  await pg.db.exec(SCHEMA);
+  await pg.db.exec(SCHEMA);
+  const have = (await rows(pg, "SELECT column_name AS c FROM information_schema.columns WHERE table_name = 'songs' AND column_name = ANY($1)", [[...ATTRIBUTION_FIELDS]])).map((r) => r.c);
+  assert.deepEqual(have.sort(), [...ATTRIBUTION_FIELDS].sort());
+  const checks = (await rows(pg, "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'songs'::regclass AND contype = 'c'")).map((r) => r.def);
+  assert.equal(checks.filter((d) => d.includes('copyright_status')).length, 1, checks.join('\n'));
+  assert.ok(checks.some((d) => ['public_domain', 'committee_attributed', 'licensed', 'restricted'].every((s) => d.includes(s))), checks.join('\n'));
+  assert.equal(await count(pg, `SELECT COUNT(*) AS n FROM songs WHERE ${ATTRIBUTION_FIELDS.map((c) => `${c} IS NOT NULL`).join(' OR ')}`), 0, 'existing songs keep NULLs');
+
+  // The import runs as the app's role.
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  const file = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'hymnal-sample.json'), 'utf8'));
+  Object.assign(file.hymns[0], { translator: 'Sample Translator', copyright_status: 'licensed', copyright_holder: 'Sample Publisher' });
+  Object.assign(file.hymns[2], { copyright_status: 'restricted' });
+  await importHymnal(store, file, { now: 1 });
+  const credits = async (n) => (await rows(pg, `SELECT ${ATTRIBUTION_FIELDS.join(', ')} FROM songs WHERE id = $1`, [hymnSongId('sample-hymnal', n)]))[0];
+  const one = { hymnal_source: file.hymnal_source, hymn_number: '1', category: 'bhajan', lyricist: null, translator: 'Sample Translator', copyright_status: 'licensed', copyright_holder: 'Sample Publisher', scripture_reference: null };
+  const two = { hymnal_source: file.hymnal_source, hymn_number: '2', category: 'bhajan', lyricist: 'नमुना लेखक', translator: null, copyright_status: 'committee_attributed', copyright_holder: null, scripture_reference: null };
+  assert.deepEqual(await credits(1), one);
+  assert.deepEqual(await credits(2), two);
+  await assert.rejects(pg.db.query("UPDATE songs SET copyright_status = 'unknown' WHERE id = $1", [hymnSongId('sample-hymnal', 1)]), /check constraint/);
+
+  // The restricted hymn is closed on Postgres too, and open once the flag is off.
+  const open = async () => (await rows(pg, toPg(`SELECT s.id FROM songs s WHERE s.id IN (?, ?) AND ${songOpen('s', []).sql} ORDER BY s.id`), [hymnSongId('sample-hymnal', 1), hymnSongId('sample-hymnal', 5)])).map((r) => r.id);
+  const saved = process.env.EXCLUDE_RESTRICTED_LYRICS;
+  try {
+    delete process.env.EXCLUDE_RESTRICTED_LYRICS;
+    assert.deepEqual(await open(), [hymnSongId('sample-hymnal', 1)]);
+    process.env.EXCLUDE_RESTRICTED_LYRICS = '0';
+    assert.deepEqual((await open()).sort(), [hymnSongId('sample-hymnal', 1), hymnSongId('sample-hymnal', 5)].sort());
+  } finally {
+    if (saved === undefined) delete process.env.EXCLUDE_RESTRICTED_LYRICS; else process.env.EXCLUDE_RESTRICTED_LYRICS = saved;
+  }
+
+  // A deploy's catalog sync leaves them alone.
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  assert.deepEqual(await credits(1), one);
+  assert.deepEqual(await credits(2), two);
+  await pg.connectTo('app');
+  await removeHymnal(pgStore(pg), 'sample-hymnal');
+});
+
 test('English and Nepali only, on an existing database: old languages move to English, hymnals arrive, a deploy lists church songs in other languages', { skip: SKIP }, async () => {
   const pg = await newDatabase();
   await seed(pg, full);
@@ -578,6 +630,52 @@ test('search by words, Scripture, theme and hymn number, and deleting a church, 
   }
   assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM songs WHERE id = $1', [HYMN_IDS.song(grace.slug)]), 1, 'shared songs stay');
   assert.deepEqual((await search('quiet zephyr', user)).songbook.items, []);
+  await pg.connectTo('owner');
+});
+
+test('YouTube songs in playlists and Liked Songs, on an existing database, as the app role', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  // A database from before: playlists of tracks only, and no liked_sources.
+  await pg.db.exec('DROP TABLE liked_sources; ALTER TABLE playlist_tracks DROP COLUMN source_id; ALTER TABLE playlist_tracks ALTER COLUMN track_id SET NOT NULL');
+  const uid = Number((await rows(pg, "INSERT INTO users (username, display_name, created_at) VALUES ('jubal', 'Jubal', 0) RETURNING id"))[0].id);
+  const [a, b] = (await rows(pg, 'SELECT id FROM tracks ORDER BY id LIMIT 2')).map((r) => r.id);
+  await pg.db.query("INSERT INTO playlists (id, owner_id, name, description, color, is_public, created_at, updated_at) VALUES ('p9', $1, 'Harp', '', '#000000', 1, 0, 0)", [uid]);
+  await pg.db.query("INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES ('p9', $1, 0, 5), ('p9', $2, 1, 5)", [a, b]);
+  const all = () => rows(pg, 'SELECT id, playlist_id, track_id, position, added_at FROM playlist_tracks ORDER BY id');
+  const before = await all();
+  await seed(pg, full); // a deploy applies the schema
+  await pg.connectTo('owner');
+  await pg.db.exec(SCHEMA); // and again
+  assert.deepEqual(await all(), before, 'every entry keeps its id, track and position');
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM playlist_tracks WHERE source_id IS NOT NULL'), 0);
+
+  await pg.connectTo('app');
+  const catalog = new Catalog(pgStore(pg));
+  const source = (await rows(pg, "SELECT id FROM song_sources WHERE source = 'youtube' AND available = 1 ORDER BY id LIMIT 1"))[0].id;
+  await pg.db.query("INSERT INTO playlist_tracks (playlist_id, source_id, position, added_at) VALUES ('p9', $1, 2, 6)", [source]);
+  await pg.db.query('INSERT INTO liked_sources (user_id, source_id, added_at) VALUES ($1, $2, 2)', [uid, source]);
+  await pg.db.query('INSERT INTO liked_tracks (user_id, track_id, added_at) VALUES ($1, $2, 3)', [uid, a]);
+  const yt = `yt:${source}`;
+  const p = await catalog.playlist('p9', []);
+  assert.deepEqual(p.tracks.map((x) => [x.id, x.position]), [[a, 0], [b, 1], [yt, 2]]);
+  assert.ok(p.tracks[2].youtube.videoId && Number.isInteger(p.tracks[2].duration_ms));
+  assert.ok(p.covers.length > 0);
+  assert.deepEqual((await catalog.liked(uid, ['some-church'])).map((x) => [x.id, x.added_at]), [[a, 3], [yt, 2]]);
+  assert.equal(await catalog.likedVideoCount(uid, []), 1);
+  assert.deepEqual((await catalog.itemsByIds([yt, b, 'yt:nope'], [])).map((x) => x.id), [yt, b]);
+  for (const bad of ['NULL, NULL', `'${a}', '${source}'`]) {
+    await assert.rejects(pg.db.exec(`INSERT INTO playlist_tracks (playlist_id, track_id, source_id, position, added_at) VALUES ('p9', ${bad}, 3, 6)`), /playlist_tracks_one_source/);
+  }
+  await assert.rejects(pg.db.exec("INSERT INTO liked_sources (user_id, source_id, added_at) VALUES (1, 'nope', 0)"), /foreign key/);
+
+  // Its song goes: so do its entries. Editorial playlists still sync.
+  await pg.connectTo('owner');
+  await pg.db.query('DELETE FROM songs WHERE id = (SELECT song_id FROM song_sources WHERE id = $1)', [source]);
+  assert.deepEqual((await catalog.playlist('p9', [])).tracks.map((x) => x.id), [a, b]);
+  assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM liked_sources'), 0);
+  await seed(pg, full);
   await pg.connectTo('owner');
 });
 

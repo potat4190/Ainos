@@ -9,10 +9,11 @@ import { churchSongs, churchSong } from './church-songs.js';
 import * as hymnbook from './hymnbook.js';
 import { watchUrl } from './youtube.js';
 import { lyricsButton, lyricsChurches } from './song-lyrics.js';
+import { legal } from './legal.js';
 
 const $ = (id) => document.getElementById(id);
-const ROUTES = ['home', 'search', 'library', 'album', 'artist', 'song', 'playlist', 'mix', 'radio', 'liked', 'genre', 'recent', 'stats', 'internals', 'docs', 'settings', 'downloads', 'church', 'setlist', 'church-songs', 'church-song', 'join', 'hymnbook'];
-const VIEWS = { ...views, church: church.church, setlist: church.setlist, 'church-songs': churchSongs, 'church-song': churchSong, join: church.join, hymnbook: hymnbook.hymnbook };
+const ROUTES = ['home', 'search', 'library', 'album', 'artist', 'song', 'playlist', 'mix', 'radio', 'liked', 'genre', 'recent', 'stats', 'internals', 'docs', 'settings', 'downloads', 'church', 'setlist', 'church-songs', 'church-song', 'join', 'hymnbook', 'legal'];
+const VIEWS = { ...views, church: church.church, setlist: church.setlist, 'church-songs': churchSongs, 'church-song': churchSong, join: church.join, hymnbook: hymnbook.hymnbook, legal };
 const KEY_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 
 class App {
@@ -124,6 +125,7 @@ class App {
     setTxt('boot-text', 'loadingApp');
     setTxt('demo-hint', 'demoHint');
     setTxt('login-or', 'orDivider');
+    setTxt('login-legal', 'legalNav');
     setTxt('nav-home-text', 'navHome');
     setTxt('nav-search-text', 'navSearch');
     setTxt('nav-library-text', 'navLibrary');
@@ -219,6 +221,7 @@ class App {
     this.player.addEventListener('change', () => this.onPlayerChange());
     this.player.addEventListener('debug', () => this.scheduleRight(400));
     this.player.addEventListener('error', (e) => toast(e.detail.message, { error: true }));
+    this.player.addEventListener('notice', (e) => toast(e.detail.message));
     this.player.addEventListener('downloads', () => this.renderLibrary());
     this.connect.addEventListener('change', () => { this.renderPlayerBar(); this.scheduleRight(); });
     this.connect.addEventListener('error', (e) => toast(e.detail.message || t('remoteCommandFailed'), { error: true }));
@@ -342,7 +345,8 @@ class App {
     on ? this.liked.add(track.id) : this.liked.delete(track.id);
     this.syncLikeButtons(track.id);
     try {
-      await (on ? api.put(`/api/me/liked/${track.id}`) : api.del(`/api/me/liked/${track.id}`));
+      const url = `/api/me/liked/${encodeURIComponent(track.id)}`; // a video's is "yt:<source id>"
+      await (on ? api.put(url) : api.del(url));
       toast(on ? t('addedToLiked') : t('removedFromLiked'));
       this.library.liked_count += on ? 1 : -1;
       this.renderLibrary();
@@ -351,6 +355,21 @@ class App {
       this.syncLikeButtons(track.id);
       toast(errorText(err), { error: true });
     }
+  }
+
+  /** The heart of a track or a YouTube song; syncLikeButtons keeps all of them right. */
+  likeButton(track) {
+    const on = this.isLiked(track.id);
+    const b = h('button', { class: `icon-btn${on ? ' on' : ''}`, type: 'button', 'aria-label': on ? t('removeFromLiked') : t('saveToLiked'), dataset: { likeId: track.id } }, icon(on ? 'heart-fill' : 'heart'));
+    b.addEventListener('click', (e) => { e.stopPropagation(); this.toggleLike(track); });
+    return b;
+  }
+
+  /** The … button that opens the menu of a track or a YouTube song. */
+  moreButton(track, opts) {
+    const b = h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('moreOptionsFor', { title: track.title }) }, icon('more'));
+    b.addEventListener('click', (e) => { e.stopPropagation(); this.trackMenu(track, e, opts); });
+    return b;
   }
 
   syncLikeButtons(id) {
@@ -388,13 +407,22 @@ class App {
     return p;
   }
 
-  trackMenu(track, e, { playlist, position, count = 0 } = {}) {
+  /**
+   * What can be done with a track or a YouTube song (which has no radio, artist
+   * or album here, and can't be downloaded). In a playlist: position is its
+   * place there, prev and next those of the rows around it (null at the ends).
+   */
+  trackMenu(track, e, { playlist, position, prev = null, next = null } = {}) {
     const p = this.player;
     const items = [
       { label: t('addToQueue'), icon: 'queue', onClick: () => { p.addToQueue(track); toast(t('addedToQueueToast')); } },
-      { label: t('goToRadio'), icon: 'radio', onClick: () => (location.hash = `#/radio/${track.id}`) },
-      { label: t('goToArtist'), onClick: () => (location.hash = `#/artist/${track.artist.id}`) },
-      { label: t('goToAlbum'), onClick: () => (location.hash = `#/album/${track.album.id}`) },
+      ...(track.youtube ? [
+        { label: t('goToSong'), icon: 'lyrics', onClick: () => (location.hash = `#/song/${track.song_id}`) },
+      ] : [
+        { label: t('goToRadio'), icon: 'radio', onClick: () => (location.hash = `#/radio/${track.id}`) },
+        { label: t('goToArtist'), onClick: () => (location.hash = `#/artist/${track.artist.id}`) },
+        { label: t('goToAlbum'), onClick: () => (location.hash = `#/album/${track.album.id}`) },
+      ]),
       'sep',
       {
         label: t('addToPlaylist'), icon: 'plus', submenu: [
@@ -410,11 +438,11 @@ class App {
     ];
     if (playlist?.is_owner && Number.isInteger(position)) {
       const move = (to) => safely(async () => { await api.post(`/api/playlists/${playlist.id}/move`, { from: position, to }); this.refresh(); });
-      if (position > 0) items.push({ label: t('moveUp'), onClick: move(position - 1) });
-      if (position < count - 1) items.push({ label: t('moveDown'), onClick: move(position + 1) });
+      if (prev !== null) items.push({ label: t('moveUp'), onClick: move(prev) });
+      if (next !== null) items.push({ label: t('moveDown'), onClick: move(next) });
       items.push({ label: t('removeFromPlaylist'), icon: 'close', onClick: safely(async () => { await api.del(`/api/playlists/${playlist.id}/tracks/${position}`); this.refresh(); this.refreshLibrary(); }) });
     }
-    items.push(p.downloads[track.id]
+    if (!track.youtube) items.push(p.downloads[track.id]
       ? { label: t('removeDownload'), icon: 'download', onClick: () => p.removeDownload(track.id).then(() => toast(t('downloadRemovedToast'))) }
       : { label: t('download'), icon: 'download', onClick: () => p.download([track]).then(() => toast(t('downloadedToast'))).catch((err) => toast(errorText(err), { error: true })) });
     showMenu(e, items);
@@ -448,6 +476,7 @@ class App {
       { label: t('navInternals'), icon: 'cpu', onClick: () => (location.hash = '#/internals') },
       { label: t('howItWorks'), onClick: () => (location.hash = '#/docs') },
       { label: t('settingsTitle'), onClick: () => (location.hash = '#/settings') },
+      { label: t('legalNav'), onClick: () => (location.hash = '#/legal') },
       'sep',
       { label: t('logoutTitle'), onClick: () => this.logout() },
     ]));
@@ -487,7 +516,7 @@ class App {
     this.renderLibrary();
     this.scheduleRight();
     const v = this.player.view();
-    document.title = v.track && v.isPlaying ? `${v.track.title} • ${v.track.artist.name}` : this.titleFor(this.parseHash().name, $('view'));
+    document.title = v.track && v.isPlaying ? [v.track.title, v.track.artist.name].filter(Boolean).join(' • ') : this.titleFor(this.parseHash().name, $('view'));
   }
 
   renderPlayerBar() {
@@ -499,16 +528,14 @@ class App {
       const tr = v.track;
       left.append(
         h('img', { class: 'yt-thumb yt-thumb-sm', src: tr.youtube.thumbnail, alt: '', decoding: 'async' }),
-        h('div', { class: 'meta' }, h('div', { class: 'title' }, h('a', { href: `#/song/${tr.song_id}` }, tr.title)), h('div', { class: 'sub' }, `${tr.artist.name} · ${t('sourceYouTube')}`)));
+        h('div', { class: 'meta' }, h('div', { class: 'title' }, h('a', { href: `#/song/${tr.song_id}` }, tr.title)), h('div', { class: 'sub' }, [tr.artist.name, t('sourceYouTube')].filter(Boolean).join(' · '))),
+        this.likeButton(tr));
     } else if (v.track) {
       const tr = v.track;
-      const like = h('button', { class: `icon-btn${this.isLiked(tr.id) ? ' on' : ''}`, 'aria-label': this.isLiked(tr.id) ? t('removeFromLiked') : t('saveToLiked'), dataset: { likeId: tr.id } }, icon(this.isLiked(tr.id) ? 'heart-fill' : 'heart'));
-      like.addEventListener('click', () => this.toggleLike(tr));
-      like.style.setProperty('color', this.isLiked(tr.id) ? 'var(--accent)' : '');
       left.append(
         h('a', { href: `#/album/${tr.album.id}` }, img(tr.album.cover)),
         h('div', { class: 'meta' }, h('div', { class: 'title' }, h('a', { href: `#/album/${tr.album.id}` }, tr.title)), h('div', { class: 'sub' }, h('a', { href: `#/artist/${tr.artist.id}` }, tr.artist.name))),
-        like);
+        this.likeButton(tr));
     }
     const play = $('btn-play');
     clear(play).append(icon(v.isPlaying ? 'pause' : 'play'));
@@ -554,7 +581,8 @@ class App {
     if (!this.player) return;
     const v = this.player.view();
     for (const row of document.querySelectorAll('.tl-row')) {
-      const on = !!v.track && row.dataset.trackId === v.track.id && (!v.contextUri || !row.dataset.ctx || row.dataset.ctx === v.contextUri);
+      // A video standing in for one YouTube refused here lights up that one's row.
+      const on = !!v.track && row.dataset.trackId === (v.track.replaces || v.track.id) && (!v.contextUri || !row.dataset.ctx || row.dataset.ctx === v.contextUri);
       row.classList.toggle('playing', on);
       const n = row.querySelector('.n');
       if (!n) continue;
@@ -671,8 +699,9 @@ class App {
       } else if (v.track.youtube) {
         // The video itself is in the YouTube box above; this is the song record.
         const tr = v.track;
-        content.append(h('div', { class: 'rp-title' }, h('a', { href: `#/song/${tr.song_id}` }, tr.title)), h('div', { class: 'muted' }, tr.artist.name),
-          h('p', { class: 'dim small' }, t('ytPlaysFrom')));
+        content.append(h('div', { class: 'rp-title' }, h('a', { href: `#/song/${tr.song_id}` }, tr.title)), h('div', { class: 'muted' }, tr.artist.name));
+        if (v.contextUri && uriToRoute(v.contextUri)) content.append(h('div', { class: 'dim small', style: { 'margin-top': '4px' } }, t('playingFrom'), h('a', { href: uriToRoute(v.contextUri) }, v.contextTitle || 'context')));
+        content.append(h('p', { class: 'dim small' }, t('ytPlaysFrom')));
         if (!this.scriptureCards.has(tr.song_id)) this.scriptureCards.set(tr.song_id, views.scriptureCard(tr.song_id, { link: true }));
         const card = this.scriptureCards.get(tr.song_id);
         if (!card.hidden) content.append(card);
@@ -817,7 +846,8 @@ class App {
   }
 
   queueItem(tr, { current = false, onPlay, onRemove } = {}) {
-    const row = h('div', { class: `queue-item${current ? ' current' : ''}` }, img(tr.album.cover), h('div', { class: 'meta' }, h('div', { class: 't' }, tr.title), h('div', { class: 's' }, tr.youtube ? `${tr.artist.name} · ${t('sourceYouTube')}` : tr.artist.name)));
+    const row = h('div', { class: `queue-item${current ? ' current' : ''}` }, img(tr.album.cover, tr.youtube ? 'yt-thumb' : 'art'),
+      h('div', { class: 'meta' }, h('div', { class: 't' }, tr.title), h('div', { class: 's' }, [tr.artist.name, tr.youtube ? t('sourceYouTube') : null].filter(Boolean).join(' · '))));
     if (onPlay) { row.style.cursor = 'pointer'; row.addEventListener('dblclick', onPlay); row.addEventListener('click', (e) => { if (matchMedia('(pointer: coarse)').matches || e.detail === 0) onPlay(); }); }
     if (onRemove) {
       const x = h('button', { class: 'icon-btn', 'aria-label': t('removeFromQueueLabel', { title: tr.title }) }, icon('close'));

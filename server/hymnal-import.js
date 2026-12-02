@@ -8,7 +8,16 @@
 //     "credit": "the attribution shown with every hymn (who holds the words)",
 //     "license": "optional, e.g. CC BY-NC-ND 4.0", "license_url": "optional https link",
 //     "id": "optional-stable-id",
+//     "hymnal_source": "optional, the book its hymns come from (default Nepali Christiya Bhajan)",
+//     "category": "optional, bhajan (default), korus or scripture: for every hymn that doesn't say",
 //     "hymns": [ { "number": 1, "title": "…", "author": "optional", "lyrics": "पद १\n…\n\nटेक\n…" } ] }
+// Each hymn may also carry its credits (server/attribution.js), all optional:
+//   "hymnal_source", "hymn_number" (as printed in the book's index; default its
+//   number), "category", "lyricist" ("author" is the same, kept for older
+//   files), "translator", "copyright_holder", "scripture_reference" (e.g.
+//   "Matt. 6:9-13" or "मत्ती ६:९-१३"), and "copyright_status": public_domain,
+//   committee_attributed (default), licensed, or restricted (kept out of sight
+//   until cleared while EXCLUDE_RESTRICTED_LYRICS is on; see hymnals.js).
 // "lyrics" is paste text, read by the same parser as a church's pasted lyrics
 // (public/js/lyrics-parse.js): blank lines between sections, labels such as
 // "पद १", "Verse 2", "टेक" or "कोरस". Roman (English-letter) words are made
@@ -24,6 +33,7 @@ import { seededId, mulberry32, hashSeed, randomId, sectionText } from './util.js
 import { str } from './validate.js';
 import { audit } from './audit.js';
 import { inList } from './store.js';
+import { ATTRIBUTION_FIELDS, COPYRIGHT_STATUSES, HYMN_CATEGORIES, DEFAULT_HYMNAL_SOURCE, DEFAULT_COPYRIGHT_STATUS, DEFAULT_CATEGORY } from './attribution.js';
 
 export const HYMNAL_LIMITS = Object.freeze({ hymns: 3000, number: 9999, title: 200, sections: 30, linesPerSection: 16, charsPerLine: 160, arrangement: 100, lyricsChars: 20_000 });
 
@@ -52,9 +62,39 @@ function text(value, opts, problems, where) {
   try { return str(value, opts); } catch (err) { problems.push(`${where}: ${err.message}`); return null; }
 }
 
+/** The longest each credit may be, in characters. */
+const CREDIT_MAX = Object.freeze({ hymnal_source: 120, hymn_number: 16, lyricist: 120, translator: 120, copyright_holder: 200, scripture_reference: 120 });
+
+/**
+ * One hymn's credits (server/attribution.js), defaults filled in, problems
+ * recorded. → an object keyed by ATTRIBUTION_FIELDS (null where not given).
+ */
+function hymnCredits(h, { number, author, fileSource, fileCategory }, problems, where) {
+  const given = (v) => v != null && v !== '';
+  // Blank text counts as not given, so the default applies.
+  const optional = (key, value = h[key]) => (given(value) ? text(value, { name: key, max: CREDIT_MAX[key] }, problems, where) || null : null);
+  const category = given(h.category) ? h.category : fileCategory;
+  const status = given(h.copyright_status) ? h.copyright_status : DEFAULT_COPYRIGHT_STATUS;
+  if (!HYMN_CATEGORIES.includes(category)) problems.push(`${where}: category must be one of ${HYMN_CATEGORIES.join(', ')}`);
+  if (!COPYRIGHT_STATUSES.includes(status)) problems.push(`${where}: copyright_status must be one of ${COPYRIGHT_STATUSES.join(', ')}`);
+  const printed = typeof h.hymn_number === 'number' && Number.isFinite(h.hymn_number) ? String(h.hymn_number) : h.hymn_number;
+  return {
+    hymnal_source: optional('hymnal_source') ?? fileSource,
+    hymn_number: optional('hymn_number', printed) ?? String(number),
+    category,
+    // "author" (older files) is the lyricist when no lyricist is named.
+    lyricist: optional('lyricist') ?? (author || null),
+    translator: optional('translator'),
+    copyright_status: status,
+    copyright_holder: optional('copyright_holder'),
+    scripture_reference: optional('scripture_reference'),
+  };
+}
+
 /**
  * Check a hymnal file's contents without touching the database.
- * → { hymnal: { id?, name, language, permission, credit, license, licenseUrl }, hymns: [{ number, title, author, sections, arrangement }], problems: [] }
+ * → { hymnal: { id?, name, language, permission, credit, license, licenseUrl }, hymns: [{ number, title, author, credits, sections, arrangement }], problems: [] }
+ *   credits: the hymn's ATTRIBUTION_FIELDS (server/attribution.js), defaults filled in.
  */
 export function checkHymnal(data, { orgId = null } = {}) {
   const problems = [];
@@ -71,6 +111,11 @@ export function checkHymnal(data, { orgId = null } = {}) {
   if (licenseUrl && !license && !problems.some((p) => p.startsWith('license'))) problems.push('license: name the license that license_url links to');
   if (data.id != null && !(typeof data.id === 'string' && ID.test(data.id))) problems.push('id: letters, digits, - and _ only, at most 64');
   const id = typeof data.id === 'string' && ID.test(data.id) ? data.id : name ? derivedId(`hymnal:${orgId ?? ''}:${name}`) : null;
+  // Defaults for every hymn's credits that the hymn doesn't set itself.
+  const fileSource = data.hymnal_source == null || data.hymnal_source === '' ? DEFAULT_HYMNAL_SOURCE
+    : text(data.hymnal_source, { name: 'hymnal_source', min: 1, max: CREDIT_MAX.hymnal_source }, problems, 'hymnal_source');
+  const fileCategory = data.category == null || data.category === '' ? DEFAULT_CATEGORY : data.category;
+  if (!HYMN_CATEGORIES.includes(fileCategory)) problems.push(`category: one of ${HYMN_CATEGORIES.join(', ')}`);
 
   const list = Array.isArray(data.hymns) ? data.hymns : null;
   if (!list || !list.length) problems.push('hymns: a list of at least one hymn');
@@ -84,10 +129,12 @@ export function checkHymnal(data, { orgId = null } = {}) {
     if (!Number.isSafeInteger(number) || number < 1 || number > HYMNAL_LIMITS.number) { problems.push(`${where}: number must be a whole number from 1 to ${HYMNAL_LIMITS.number}`); continue; }
     if (seen.has(number)) { problems.push(`${where}: number ${number} appears twice`); continue; }
     seen.add(number);
+    const start = problems.length;
     const title = text(h.title, { name: 'title', min: 1, max: HYMNAL_LIMITS.title }, problems, where);
     const author = h.author == null || h.author === '' ? '' : text(h.author, { name: 'author', max: 120 }, problems, where);
     const lyrics = text(h.lyrics, { name: 'lyrics', min: 1, max: HYMNAL_LIMITS.lyricsChars, multiline: true }, problems, where);
-    if (title === null || author === null || lyrics === null) continue;
+    const credits = hymnCredits(h, { number, author, fileSource, fileCategory }, problems, where);
+    if (problems.length > start) continue;
     const { sections, arrangement } = parseLyrics(lyrics);
     const before = problems.length;
     if (!sections.length) problems.push(`${where}: no words found in lyrics`);
@@ -99,7 +146,7 @@ export function checkHymnal(data, { orgId = null } = {}) {
     }
     if (arrangement.length > HYMNAL_LIMITS.arrangement) problems.push(`${where}: the sections repeat too many times`);
     if (problems.length > before) continue;
-    hymns.push({ number, title, author, sections: sections.map((s) => ({ label: s.label, lines: s.lines })), arrangement });
+    hymns.push({ number, title, author, credits, sections: sections.map((s) => ({ label: s.label, lines: s.lines })), arrangement });
   }
   return { hymnal: { id, name, language, permission, credit, license, licenseUrl }, hymns, problems };
 }
@@ -143,16 +190,22 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
       const part = ids.slice(i, i + 500);
       for (const r of await t.all(`SELECT id FROM songs WHERE id IN (${inList(part)})`, part)) have.add(r.id);
     }
+    const creditCols = ATTRIBUTION_FIELDS.join(', ');
     for (const h of hymns) {
       const songId = hymnSongId(hymnal.id, h.number);
+      // The song's byline: the file's author, else its lyricist.
+      const artist = h.author || h.credits.lyricist || '';
+      const credits = ATTRIBUTION_FIELDS.map((c) => h.credits[c]);
       if (have.has(songId)) {
-        await t.run('UPDATE songs SET title = ?, artist = ?, language = ?, org_id = ?, updated_at = ? WHERE id = ?', [h.title, h.author, hymnal.language, orgId, now, songId]);
+        await t.run(`UPDATE songs SET title = ?, artist = ?, language = ?, org_id = ?, updated_at = ?, ${ATTRIBUTION_FIELDS.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`,
+          [h.title, artist, hymnal.language, orgId, now, ...credits, songId]);
         // The hymnal's own rows only: a church's lyrics and arrangements of its hymns stay.
         await t.run(`DELETE FROM song_sections WHERE song_id = ? AND ${own.sql}`, [songId, ...own.params]);
         updated++;
       } else {
-        await t.run('INSERT INTO songs (id, title, artist, language, ccli_number, public_domain, org_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?)',
-          [songId, h.title, h.author, hymnal.language, orgId, now, now]);
+        await t.run(`INSERT INTO songs (id, title, artist, language, ccli_number, public_domain, org_id, created_by, created_at, updated_at, ${creditCols})
+          VALUES (?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?, ${ATTRIBUTION_FIELDS.map(() => '?').join(', ')})`,
+        [songId, h.title, artist, hymnal.language, orgId, now, now, ...credits]);
         added++;
       }
       for (const s of h.sections) {

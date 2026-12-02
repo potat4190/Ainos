@@ -7,12 +7,14 @@
 // Routes: #/hymnbook (the one book, or a list), #/hymnbook/<id> (its index),
 // #/hymnbook/<id>/<number> (one hymn).
 import { h, icon, clear, safely } from './ui.js';
-import { api } from './api.js';
+import { api, youtubeTrack } from './api.js';
 import { t, sectionName } from './i18n.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { romanize, hasDevanagari, SCRIPTS } from './translit.js';
 import { presentButton } from './present-song.js';
 import { addVideo } from './catalog-admin.js';
+import { playableFirst } from './youtube.js';
+import { creditLine, hymnAttribution } from './hymn-attribution.js';
 
 const enc = encodeURIComponent;
 const SCRIPT_KEY = 'ainos.hymnScript';
@@ -46,18 +48,7 @@ export function scriptSwitch(current, onChange, { label = t('hbScript') } = {}) 
     }, t(SCRIPT_LABEL[s]))));
 }
 
-/**
- * A hymnal's credit: its text, then its license, linked when it has a link
- * (a Creative Commons license asks for both wherever the words are shown).
- * credit: { text, license, url } from the server, or null.
- */
-export function creditLine(credit, cls = 'hb-credit') {
-  if (!credit?.text) return null;
-  const license = !credit.license ? null : credit.url
-    ? h('a', { href: credit.url, target: '_blank', rel: 'license noopener noreferrer', 'aria-label': t('hbLicenseLink', { license: credit.license }) }, credit.license)
-    : credit.license;
-  return h('p', { class: `${cls} dim small` }, h('span', { class: 'sr-only' }, `${t('hbCredit')}: `), credit.text, license ? [' · ', license] : null);
-}
+export { creditLine }; // the church page shows a hymnal's credit too
 
 /** One line of words in the chosen script: an element per line, Roman under Devanagari for both. */
 function wordLines(lines, script) {
@@ -164,10 +155,11 @@ async function hymn(el, hymnalId, number, app) {
   const { byLabel, order } = hymnSections(d, d.hymnal.language);
 
   // Listen: the hymn's YouTube recording when it has one (the owner adds the links).
-  const video = (d.sources || []).find((s) => s.source === 'youtube' && s.youtube);
+  const video = playableFirst(d.sources || []).find((s) => s.source === 'youtube' && s.youtube); // one YouTube refused here lately only if it has no other
+  const hymnSong = { id: d.song.id, name: d.song.title, artist: { name: d.song.artist || d.hymnal.name }, language: d.song.language, sources: [video] };
+  const item = video ? youtubeTrack(hymnSong, video) : null;
   const listen = video
-    ? h('button', { type: 'button', class: 'btn btn-primary hb-listen', onclick: () => app.playYouTube({ id: d.song.id, name: d.song.title, artist: { name: d.song.artist || d.hymnal.name }, language: d.song.language, sources: [video] }, video) },
-      icon('play'), t('hbListen'))
+    ? h('button', { type: 'button', class: 'btn btn-primary hb-listen', onclick: () => app.playYouTube(hymnSong, video) }, icon('play'), t('hbListen'))
     : h('button', { type: 'button', class: 'btn btn-ghost hb-listen', disabled: true, 'aria-describedby': 'hb-listen-note' }, icon('play'), t('hbListen'));
   // A catalog admin gives a hymn its recording from its own page (not a church's own hymn: its songs aren't the catalog's).
   const addListen = !app.me?.is_admin || video || d.org_song ? null : h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: safely(async () => { if (await addVideo(d.song)) app.route(); }) }, icon('plus'), t('caAddVideo'));
@@ -213,9 +205,10 @@ async function hymn(el, hymnalId, number, app) {
       h('div', { class: 'hb-kind' }, h('a', { href: base }, icon('book'), d.hymnal.name), h('span', { class: 'ch-dot' }, '·'), t('hbHymnNumber', { n: d.number })),
       h('div', { class: 'hb-title-row' }, nav(d.prev, 'hbPrev', 'chevron-left'), h('div', { class: 'hb-title-box' }, titleEl, titleSub), nav(d.next, 'hbNext', 'chevron-right')),
       d.song.artist ? h('div', { class: 'dim small', lang: d.hymnal.language }, d.song.artist) : null),
-    h('div', { class: 'hb-tools' }, switchHost, h('div', { class: 'hb-listen-box' }, listen, addListen, presentHost, listenNote)),
+    h('div', { class: 'hb-tools' }, switchHost, h('div', { class: 'hb-listen-box' }, listen, item ? h('span', { class: 'source-actions' }, app.likeButton(item), app.moreButton(item)) : null, addListen, presentHost, listenNote)),
     words,
-    h('footer', { class: 'hb-foot' }, romanNote, creditLine(d.hymnal.credit)),
+    // Its credits: number and book, writer and translator, rights, and the hymnal's credit line.
+    h('footer', { class: 'hb-foot' }, romanNote, hymnAttribution(d.attribution, { language: d.song.language }) || creditLine(d.hymnal.credit)),
     h('p', {}, h('a', { class: 'btn btn-ghost btn-sm', href: base }, t('hbBack'))));
   render();
 

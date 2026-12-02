@@ -161,6 +161,20 @@ await call('DELETE', `/api/playlists/${p.id}`);
 const ev = (await call('POST', '/api/events', { events: [{ type: 'pause', device_id: 'smoke-test', ts: Date.now() }] })).json;
 check(ev?.accepted === 1 && ev?.streams_counted === 0, 'event accepted');
 if (!likedBefore) await call('DELETE', `/api/me/liked/${track.id}`);
+
+// A YouTube song goes into Liked Songs and a playlist like a track does.
+if (video) { // reported above when it isn't there
+  const yt = `yt:${video.id}`;
+  const videoLikedBefore = (await call('GET', '/api/me/liked/ids')).json.ids.includes(yt);
+  await call('PUT', `/api/me/liked/${yt}`);
+  check((await call('GET', '/api/me/liked')).json?.tracks?.some((x) => x.id === yt && x.youtube?.videoId), 'a YouTube song is in Liked Songs');
+  const mixed = (await call('POST', '/api/playlists', { name: 'Smoke Test Videos', track_ids: [track.id, yt] }, { expect: 201 })).json;
+  check(mixed?.tracks?.map((x) => x.id).join() === `${track.id},${yt}`, 'and in a playlist, after a track');
+  const swapped = (await call('POST', `/api/playlists/${mixed?.id}/move`, { from: 1, to: 0 })).json;
+  check(swapped?.tracks?.[0]?.id === yt, 'and moves there like a track');
+  await call('DELETE', `/api/playlists/${mixed?.id}`);
+  if (!videoLikedBefore) await call('DELETE', `/api/me/liked/${yt}`);
+}
 if (!followedBefore) await call('DELETE', `/api/me/following/${track.artist.id}`);
 await call('POST', '/api/me/language', { language: me.language }); // the endpoint works; the saved language stays as it was
 await call('POST', '/api/playlists', { name: 'evil' }, { expect: 403, headers: { Origin: 'https://evil.example' } });
