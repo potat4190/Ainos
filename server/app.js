@@ -27,6 +27,7 @@ import { parseAdminIds, assertAdmin, isAdmin } from './admin.js';
 import { audit } from './audit.js';
 import { memberOrgIds, lockUser } from './orgs.js';
 import { songOpen } from './hymnals.js';
+import { songAttribution } from './attribution.js';
 import { int, usfmRef } from './validate.js';
 import { SECTION_LABEL } from './songs.js';
 import { register as registerListenerRoutes, songLyrics, langParam } from './listener-routes.js';
@@ -310,7 +311,8 @@ export async function createApp({
     const row = await store.get('SELECT id, title, artist, language, public_domain FROM songs WHERE id = ?', [song.id]);
     const ids = (await store.all("SELECT track_id FROM song_sources WHERE song_id = ? AND source = 'ainos' AND track_id IS NOT NULL ORDER BY id", [song.id])).map((r) => r.track_id);
     const lyrics = await songLyrics(store, catalog, song.id, user, langParam(query));
-    sendJson(res, 200, { ...row, public_domain: row.public_domain === 1, tracks: ids.length ? await catalog.tracksByIds(ids) : [], ...lyrics });
+    const attribution = await songAttribution(store, song.id, await memberOrgIds(store, user));
+    sendJson(res, 200, { ...row, public_domain: row.public_domain === 1, tracks: ids.length ? await catalog.tracksByIds(ids) : [], attribution, ...lyrics });
   }));
   r.get('/api/songs/:id/scripture', auth(async ({ res, user, params }) => {
     const song = await globalSong(params.id, user);

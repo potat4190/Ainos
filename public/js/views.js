@@ -10,6 +10,7 @@ import { renderMarkdown } from './markdown.js';
 import { LOUDNESS_TARGETS } from './player.js';
 import { playableFirst, isRefused } from './youtube.js';
 import { CROSSFADE_CHOICES } from './crossfade.js';
+import { hymnAttribution } from './hymn-attribution.js';
 import { SONG_LANGUAGES, UI_LOCALE, getSongLang, t, langDisplayName, translateEditorial, translateMix, translateGenre, errorText, sectionName } from './i18n.js';
 
 const coarse = matchMedia('(pointer: coarse)').matches;
@@ -468,6 +469,9 @@ export async function song(el, { id }, app) {
     el.append(presentHost);
   }
   el.append(scriptureCard(s.id));
+  // Its credits (a hymn's book and number, writer, translator, rights): only what is known.
+  const credits = hymnAttribution(s.attribution, { language: s.language });
+  if (credits) el.append(credits);
   const admin = catalogAdminCard(app, { song: s, videos, onChange: () => { app.songDetails?.delete(s.id); app.scriptureCards?.delete(s.id); app.route(); } });
   if (admin) el.append(admin);
 }
@@ -657,7 +661,8 @@ export function lyricsView(app, { track, detail, scroller }) {
   const el = h('div', { class: `lyrics${timing ? ' synced' : ''}`, lang },
     h('div', { class: 'lyrics-head' }, h('div', { class: 'rp-title' }, detail.title), langSwitch, h('p', { class: 'dim small' }, timing ? t('lyricsSyncedHint') : t('lyricsNotSynced')), syncHost, editHost),
     h('div', { class: 'lyrics-lines' }, blocks.map((b) => sectionEl(b.label, b.items))),
-    more);
+    more,
+    hymnAttribution(detail.attribution, { language: detail.language, compact: true }));
 
   let current = -2;
   let paused = false;

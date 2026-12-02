@@ -51,7 +51,12 @@ async function main() {
   if (problems.length) throw new HymnalFileError(problems);
   console.log(`"${hymnal.name}" (${hymnal.language}), id ${hymnal.id}: ${hymns.length} hymns, numbers ${hymns[0].number}–${hymns.at(-1).number}.`);
   console.log(`Shown with every hymn: ${hymnal.credit}${hymnal.license ? ` · ${hymnal.license}${hymnal.licenseUrl ? ` (${hymnal.licenseUrl})` : ''}` : ''}`);
-  if (opt.check) { console.log('Checked; nothing written (--check).'); return; }
+  // Each hymn's own credits (server/attribution.js): how many of each status, and which are held back.
+  const statuses = Object.entries(Object.groupBy(hymns, (h) => h.credits.copyright_status)).map(([s, list]) => `${list.length} ${s}`);
+  console.log(`Credits: ${statuses.join(', ')}; ${hymns.filter((h) => h.credits.lyricist || h.credits.translator).length} name a writer or translator.`);
+  const held = hymns.filter((h) => h.credits.copyright_status === 'restricted').map((h) => h.number);
+  if (held.length) console.log(`Restricted (hidden while EXCLUDE_RESTRICTED_LYRICS is on): ${held.join(', ')}`);
+  if (opt.check){ console.log('Checked; nothing written (--check).'); return; }
   const store = await openStore({ write: true, yes: opt.yes });
   try {
     const r = await importHymnal(store, data, { orgId: opt.org });

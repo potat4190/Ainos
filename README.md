@@ -63,6 +63,7 @@ Environment variables on Vercel:
 | `CRON_SECRET` | Used from Phase 3. A long random string; Vercel sends it to cron routes, which refuse requests without it. |
 | `YOUTUBE_DAILY_SEARCH_CAP` | Used from Phase 3, optional. Live YouTube searches allowed per day (default 80; YouTube's default quota is 100). |
 | `UPLOAD_BUCKET` | Used from Phase 7 (not started). Private Supabase Storage bucket for verified uploads. |
+| `EXCLUDE_RESTRICTED_LYRICS` | Optional; on unless set to `0` or `false`. Hides songs whose `copyright_status` is `restricted` (rights not cleared yet) from search, song pages, the hymnbook and slides. |
 
 Keys stay on the server: none is read from `public/`, put in HTML, logged or returned by the API.
 
@@ -81,7 +82,9 @@ node scripts/link-hymns.js <hymnalId> links.txt            # give the hymns thei
 
 With `DATABASE_URL` set these scripts use that Postgres database: they name it first, and write to it only with `--yes`.
 
-The file's `permission` note (who granted it, when, any terms) is required; the hymnal is shown only while it is set. So is its `credit`, the attribution shown on the hymnbook and on every hymn's title slide (e.g. the publisher and "text unchanged"); `license` (e.g. `CC BY-NC-ND 4.0`) and an `https://` `license_url` are optional and show beside it. With `DATABASE_URL` set the script writes to that Postgres database instead. Importing the same file again updates the hymnal in place (hymn numbers keep their song ids). A hymn's recording for "Listen to this hymn" is a YouTube source on its song: a catalog admin adds one with *Add a YouTube video* on the hymn's page (`POST /api/admin/youtube/import` with `{ "url": "<YouTube link>", "song_id": "<the hymn's song id>" }`).
+The file's `permission` note (who granted it, when, any terms) is required; the hymnal is shown only while it is set. So is its `credit`, the attribution shown on the hymnbook and on every hymn's title slide (e.g. the publisher and "text unchanged"); `license` (e.g. `CC BY-NC-ND 4.0`) and an `https://` `license_url` are optional and show beside it. Each hymn may carry its credits, shown in the footer under its words: `hymn_number` (as printed), `category` (`bhajan`, `korus` or `scripture`), `lyricist`, `translator`, `copyright_status` (`public_domain`, `committee_attributed`, `licensed` or `restricted`), `copyright_holder` and `scripture_reference`; `hymnal_source` and `category` may also be set once for the whole file. Left out, the source is *Nepali Christiya Bhajan*, the category `bhajan`, the number the hymn's own, the lyricist its `author`, and the status `committee_attributed`. A `restricted` hymn is imported but stays hidden while `EXCLUDE_RESTRICTED_LYRICS` is on. Rights holders reach the owner from the Copyright and takedown page (`/legal.html`, and *Copyright and takedown* in the app's menu).
+
+With `DATABASE_URL` set the script writes to that Postgres database instead. Importing the same file again updates the hymnal in place (hymn numbers keep their song ids). A hymn's recording for "Listen to this hymn" is a YouTube source on its song: a catalog admin adds one with *Add a YouTube video* on the hymn's page (`POST /api/admin/youtube/import` with `{ "url": "<YouTube link>", "song_id": "<the hymn's song id>" }`).
 
 ### Rotating secrets
 

@@ -10,6 +10,7 @@ import { openLyricsEditor } from './song-lyrics.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { presentSong } from './present-song.js';
 import { getScript } from './hymnbook.js';
+import { hymnAttribution } from './hymn-attribution.js';
 
 const SHOWN = 100; // rows drawn at once; the search narrows the rest
 const byLabel = (a, b) => SECTION_ORDER.indexOf(a.label) - SECTION_ORDER.indexOf(b.label);
@@ -152,7 +153,9 @@ export async function churchSong(el, params, app) {
     arrangementsCard({ song, sections, usual: usual.arr, can, url, changed, present: canPresent ? present : null }),
     slides.length ? h('section', { class: 'ch-card' },
       h('div', { class: 'ch-card-head' }, h('div', {}, h('h2', {}, t('chSlidesTitle'), ' ', h('span', { class: 'ch-count' }, num(slides.length))), h('p', { class: 'muted small' }, t('chSlidesUsual')))),
-      h('div', { class: 'ch-thumbs', lang }, slides.map((s, i) => slideThumb(s, i + 1, { caption: sectionName(s.label) })))) : null));
+      h('div', { class: 'ch-thumbs', lang }, slides.map((s, i) => slideThumb(s, i + 1, { caption: sectionName(s.label) })))) : null,
+    // Its credits (a hymn's book and number, writer, translator, rights): only what is known.
+    hymnAttribution(song.attribution, { language: song.language })));
 }
 
 async function editDetails(song, url, changed) {

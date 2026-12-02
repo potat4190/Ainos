@@ -216,7 +216,16 @@ CREATE TABLE IF NOT EXISTS songs (
   org_id        TEXT,
   created_by    INTEGER,
   created_at    INTEGER NOT NULL,
-  updated_at    INTEGER NOT NULL
+  updated_at    INTEGER NOT NULL,
+  -- Credits shown under a hymn (server/attribution.js), all optional; set by the hymnal importer.
+  hymnal_source       TEXT,  -- the book it comes from, e.g. "Nepali Christiya Bhajan"
+  hymn_number         TEXT,  -- its number as printed in that book's index
+  category            TEXT,  -- bhajan, korus or scripture
+  lyricist            TEXT,
+  translator          TEXT,
+  copyright_status    TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted')),
+  copyright_holder    TEXT,
+  scripture_reference TEXT   -- e.g. "Matt. 6:9-13" or "मत्ती ६:९-१३"
 );
 CREATE INDEX IF NOT EXISTS songs_org ON songs(org_id);
 CREATE INDEX IF NOT EXISTS songs_language ON songs(language);
@@ -466,7 +475,11 @@ function migrate(db) {
 
   if (!columns(db, 'orgs').includes('hymnal_id')) db.exec('ALTER TABLE orgs ADD COLUMN hymnal_id TEXT');
   for (const c of ['credit', 'license', 'license_url']) if (!columns(db, 'hymnals').includes(c)) db.exec(`ALTER TABLE hymnals ADD COLUMN ${c} TEXT`);
-  if (!columns(db, 'setlist_items').includes('script')) db.exec("ALTER TABLE setlist_items ADD COLUMN script TEXT CHECK (script IN ('devanagari', 'roman', 'both'))");
+  // A hymn's credits (server/attribution.js). Older rows keep NULLs and get their defaults when read.
+  const songCols = columns(db, 'songs');
+  for (const c of ['hymnal_source', 'hymn_number', 'category', 'lyricist', 'translator', 'copyright_holder', 'scripture_reference']) if (!songCols.includes(c)) db.exec(`ALTER TABLE songs ADD COLUMN ${c} TEXT`);
+  if (!songCols.includes('copyright_status')) db.exec("ALTER TABLE songs ADD COLUMN copyright_status TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted'))");
+  if (!columns(db, 'setlist_items').includes('script'))db.exec("ALTER TABLE setlist_items ADD COLUMN script TEXT CHECK (script IN ('devanagari', 'roman', 'both'))");
   // Playlists hold YouTube videos too. track_id was NOT NULL, so the table is
   // made again (SQLite can't drop that); entries keep their ids and positions.
   if (!columns(db, 'playlist_tracks').includes('source_id')) {

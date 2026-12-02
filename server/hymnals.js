@@ -10,7 +10,7 @@ const VISIBLE = "h.permission_note IS NOT NULL AND trim(h.permission_note) <> ''
 
 /** Hymnals this church may use, by name. */
 export async function visibleHymnals(store, orgId) {
-  const rows = await store.all(`SELECT h.id, h.name, h.language, (SELECT count(*) FROM hymnal_entries e WHERE e.hymnal_id = h.id) AS entries
+  const rows = await store.all(`SELECT h.id, h.name, h.language, (SELECT count(*) FROM hymnal_entries e JOIN songs s ON s.id = e.song_id WHERE e.hymnal_id = h.id AND ${cleared('s')}) AS entries
     FROM hymnals h WHERE ${VISIBLE}`, [orgId]);
   return rows.map((r) => ({ id: r.id, name: r.name, language: r.language, entries: Number(r.entries) }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -39,18 +39,32 @@ export function visibleTo(orgIds) {
 }
 
 /**
+ * EXCLUDE_RESTRICTED_LYRICS: songs whose copyright_status is 'restricted'
+ * (words whose rights aren't cleared yet, e.g. a translation of a modern
+ * worship song) are hidden wherever songOpen applies, until their status
+ * changes. On unless the variable is 0, false, no or off (e.g. to review them
+ * locally). Read on every query, so a test can switch it.
+ */
+export const restrictedHidden = () => !/^(0|false|no|off)$/i.test(String(process.env.EXCLUDE_RESTRICTED_LYRICS ?? '').trim());
+
+/** SQL condition: song `s` isn't held back as restricted (always true while EXCLUDE_RESTRICTED_LYRICS is off). */
+export const cleared = (s) => (restrictedHidden() ? `(${s}.copyright_status IS NULL OR ${s}.copyright_status <> 'restricted')` : '1 = 1');
+
+/**
  * SQL condition: song `s` (an alias of songs) may be shown to these churches'
  * people as far as hymnals go. A hymn that came with a hymnal (not public
  * domain) is shown only while one of its hymnals is open to them, so taking
  * back a hymnal's permission hides its words everywhere. Ainos's public-domain
  * hymns don't depend on a hymnal; a church's own song only on that church's own.
+ * A song marked restricted is hidden too (see restrictedHidden).
  */
 export function songOpen(s, orgIds) {
   const v = visibleTo(orgIds);
   return {
-    sql: `(${s}.public_domain = 1
+    sql: `((${s}.public_domain = 1
       OR NOT EXISTS (SELECT 1 FROM hymnal_entries e JOIN hymnals h ON h.id = e.hymnal_id WHERE e.song_id = ${s}.id AND (${s}.org_id IS NULL OR h.org_id = ${s}.org_id))
-      OR EXISTS (SELECT 1 FROM hymnal_entries e JOIN hymnals h ON h.id = e.hymnal_id WHERE e.song_id = ${s}.id AND ${v.sql}))`,
+      OR EXISTS (SELECT 1 FROM hymnal_entries e JOIN hymnals h ON h.id = e.hymnal_id WHERE e.song_id = ${s}.id AND ${v.sql}))
+      AND ${cleared(s)})`,
     params: v.params,
   };
 }
@@ -58,7 +72,7 @@ export function songOpen(s, orgIds) {
 /** Hymnals a listener may open in the hymnbook: global ones, and their own churches'. */
 export async function userHymnals(store, orgIds) {
   const v = visibleTo(orgIds);
-  const rows = await store.all(`SELECT h.id, h.name, h.language, (SELECT count(*) FROM hymnal_entries e WHERE e.hymnal_id = h.id) AS entries
+  const rows = await store.all(`SELECT h.id, h.name, h.language, (SELECT count(*) FROM hymnal_entries e JOIN songs s ON s.id = e.song_id WHERE e.hymnal_id = h.id AND ${cleared('s')}) AS entries
     FROM hymnals h WHERE ${v.sql}`, v.params);
   return rows.map((r) => ({ id: r.id, name: r.name, language: r.language, entries: Number(r.entries) }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -82,7 +96,7 @@ export async function userHymnal(store, orgIds, hymnalId) {
 /** A hymnal's hymns in number order: [{ number, song_id, title }]. */
 export async function hymnalEntries(store, hymnalId) {
   const rows = await store.all(`SELECT e.number, e.song_id, s.title FROM hymnal_entries e JOIN songs s ON s.id = e.song_id
-    WHERE e.hymnal_id = ? ORDER BY e.number`, [hymnalId]);
+    WHERE e.hymnal_id = ? AND ${cleared('s')} ORDER BY e.number`, [hymnalId]);
   return rows.map((r) => ({ number: Number(r.number), song_id: r.song_id, title: r.title }));
 }
 

@@ -384,7 +384,8 @@ import presentStrings from './strings/present.js';
 import hymnbookStrings from './strings/hymnbook.js';
 import accountStrings from './strings/account.js';
 import adminStrings from './strings/admin.js';
-for (const part of [listenerStrings, churchStrings, presentStrings, hymnbookStrings, accountStrings, adminStrings]) Object.assign(STRINGS.en, part.en);
+import legalStrings from './strings/legal.js';
+for (const part of [listenerStrings, churchStrings, presentStrings, hymnbookStrings, accountStrings, adminStrings, legalStrings]) Object.assign(STRINGS.en, part.en);
 
 /** The language songs are recommended in ('en' or 'ne'). */
 export function getSongLang() {

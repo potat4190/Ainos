@@ -9,10 +9,11 @@ import { churchSongs, churchSong } from './church-songs.js';
 import * as hymnbook from './hymnbook.js';
 import { watchUrl } from './youtube.js';
 import { lyricsButton, lyricsChurches } from './song-lyrics.js';
+import { legal } from './legal.js';
 
 const $ = (id) => document.getElementById(id);
-const ROUTES = ['home', 'search', 'library', 'album', 'artist', 'song', 'playlist', 'mix', 'radio', 'liked', 'genre', 'recent', 'stats', 'internals', 'docs', 'settings', 'downloads', 'church', 'setlist', 'church-songs', 'church-song', 'join', 'hymnbook'];
-const VIEWS = { ...views, church: church.church, setlist: church.setlist, 'church-songs': churchSongs, 'church-song': churchSong, join: church.join, hymnbook: hymnbook.hymnbook };
+const ROUTES = ['home', 'search', 'library', 'album', 'artist', 'song', 'playlist', 'mix', 'radio', 'liked', 'genre', 'recent', 'stats', 'internals', 'docs', 'settings', 'downloads', 'church', 'setlist', 'church-songs', 'church-song', 'join', 'hymnbook', 'legal'];
+const VIEWS = { ...views, church: church.church, setlist: church.setlist, 'church-songs': churchSongs, 'church-song': churchSong, join: church.join, hymnbook: hymnbook.hymnbook, legal };
 const KEY_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 
 class App {
@@ -124,6 +125,7 @@ class App {
     setTxt('boot-text', 'loadingApp');
     setTxt('demo-hint', 'demoHint');
     setTxt('login-or', 'orDivider');
+    setTxt('login-legal', 'legalNav');
     setTxt('nav-home-text', 'navHome');
     setTxt('nav-search-text', 'navSearch');
     setTxt('nav-library-text', 'navLibrary');
@@ -474,6 +476,7 @@ class App {
       { label: t('navInternals'), icon: 'cpu', onClick: () => (location.hash = '#/internals') },
       { label: t('howItWorks'), onClick: () => (location.hash = '#/docs') },
       { label: t('settingsTitle'), onClick: () => (location.hash = '#/settings') },
+      { label: t('legalNav'), onClick: () => (location.hash = '#/legal') },
       'sep',
       { label: t('logoutTitle'), onClick: () => this.logout() },
     ]));

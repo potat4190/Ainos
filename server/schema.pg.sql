@@ -236,10 +236,34 @@ CREATE TABLE IF NOT EXISTS songs (
   org_id        TEXT,
   created_by    BIGINT,
   created_at    BIGINT NOT NULL,
-  updated_at    BIGINT NOT NULL
+  updated_at    BIGINT NOT NULL,
+  -- Credits shown under a hymn (server/attribution.js), all optional; set by the hymnal importer.
+  hymnal_source       TEXT,  -- the book it comes from, e.g. "Nepali Christiya Bhajan"
+  hymn_number         TEXT,  -- its number as printed in that book's index
+  category            TEXT,  -- bhajan, korus or scripture
+  lyricist            TEXT,
+  translator          TEXT,
+  copyright_status    TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted')),
+  copyright_holder    TEXT,
+  scripture_reference TEXT   -- e.g. "Matt. 6:9-13" or "मत्ती ६:९-१३"
 );
 CREATE INDEX IF NOT EXISTS songs_org ON songs(org_id);
 CREATE INDEX IF NOT EXISTS songs_language ON songs(language);
+-- A hymn's credits, on databases made before them. Nullable and without
+-- defaults, so adding them only touches the catalog (older rows get their
+-- defaults when read). Each column is checked first, so this runs once.
+DO $$
+DECLARE c TEXT;
+BEGIN
+  FOREACH c IN ARRAY ARRAY['hymnal_source', 'hymn_number', 'category', 'lyricist', 'translator', 'copyright_holder', 'scripture_reference'] LOOP
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'songs' AND column_name = c) THEN
+      EXECUTE format('ALTER TABLE songs ADD COLUMN %I TEXT', c);
+    END IF;
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'songs' AND column_name = 'copyright_status') THEN
+    ALTER TABLE songs ADD COLUMN copyright_status TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted'));
+  END IF;
+END $$;
 
 -- Other titles, transliterations and translations a song is searched by.
 CREATE TABLE IF NOT EXISTS song_aliases (

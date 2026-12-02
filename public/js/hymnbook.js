@@ -14,6 +14,7 @@ import { romanize, hasDevanagari, SCRIPTS } from './translit.js';
 import { presentButton } from './present-song.js';
 import { addVideo } from './catalog-admin.js';
 import { playableFirst } from './youtube.js';
+import { creditLine, hymnAttribution } from './hymn-attribution.js';
 
 const enc = encodeURIComponent;
 const SCRIPT_KEY = 'ainos.hymnScript';
@@ -47,18 +48,7 @@ export function scriptSwitch(current, onChange, { label = t('hbScript') } = {}) 
     }, t(SCRIPT_LABEL[s]))));
 }
 
-/**
- * A hymnal's credit: its text, then its license, linked when it has a link
- * (a Creative Commons license asks for both wherever the words are shown).
- * credit: { text, license, url } from the server, or null.
- */
-export function creditLine(credit, cls = 'hb-credit') {
-  if (!credit?.text) return null;
-  const license = !credit.license ? null : credit.url
-    ? h('a', { href: credit.url, target: '_blank', rel: 'license noopener noreferrer', 'aria-label': t('hbLicenseLink', { license: credit.license }) }, credit.license)
-    : credit.license;
-  return h('p', { class: `${cls} dim small` }, h('span', { class: 'sr-only' }, `${t('hbCredit')}: `), credit.text, license ? [' · ', license] : null);
-}
+export { creditLine }; // the church page shows a hymnal's credit too
 
 /** One line of words in the chosen script: an element per line, Roman under Devanagari for both. */
 function wordLines(lines, script) {
@@ -217,7 +207,8 @@ async function hymn(el, hymnalId, number, app) {
       d.song.artist ? h('div', { class: 'dim small', lang: d.hymnal.language }, d.song.artist) : null),
     h('div', { class: 'hb-tools' }, switchHost, h('div', { class: 'hb-listen-box' }, listen, item ? h('span', { class: 'source-actions' }, app.likeButton(item), app.moreButton(item)) : null, addListen, presentHost, listenNote)),
     words,
-    h('footer', { class: 'hb-foot' }, romanNote, creditLine(d.hymnal.credit)),
+    // Its credits: number and book, writer and translator, rights, and the hymnal's credit line.
+    h('footer', { class: 'hb-foot' }, romanNote, hymnAttribution(d.attribution, { language: d.song.language }) || creditLine(d.hymnal.credit)),
     h('p', {}, h('a', { class: 'btn btn-ghost btn-sm', href: base }, t('hbBack'))));
   render();
 
