@@ -8,6 +8,7 @@ import { SECTION_ORDER } from './lyrics-parse.js';
 import { h, icon, clear, img, mosaic, likedArt, fmtTime, fmtDuration, fmtNumber, fmtBytes, timeAgo, toast, showMenu, promptDialog, safely } from './ui.js';
 import { renderMarkdown } from './markdown.js';
 import { LOUDNESS_TARGETS } from './player.js';
+import { playableFirst, isRefused } from './youtube.js';
 import { CROSSFADE_CHOICES } from './crossfade.js';
 import { SONG_LANGUAGES, UI_LOCALE, getSongLang, t, langDisplayName, translateEditorial, translateMix, translateGenre, errorText, sectionName } from './i18n.js';
 
@@ -500,21 +501,23 @@ function songbookResult(sg) {
 /**
  * One song from search (spec 3.3) with each way to play it: Ainos recordings,
  * and official YouTube videos shown with YouTube's own title and thumbnail,
- * unmodified. The song record (title, artist) is Ainos's.
+ * unmodified. The song record (title, artist) is Ainos's. Videos YouTube
+ * refused in this browser lately come last, marked.
  */
 function songResult(app, sg) {
-  const video = sg.sources.find((x) => x.source === 'youtube');
-  const native = sg.sources.find((x) => x.source === 'ainos');
+  const sources = playableFirst(sg.sources);
+  const video = sources.find((x) => x.source === 'youtube');
+  const native = sources.find((x) => x.source === 'ainos');
   const art = video
     ? h('img', { class: 'yt-thumb', src: video.youtube.thumbnail, alt: '', loading: 'lazy', decoding: 'async' })
     : img(native.track.album.cover, 'art');
-  const buttons = sg.sources.map((src) => {
+  const buttons = sources.map((src) => {
     if (src.source === 'youtube') {
       const y = src.youtube;
       const item = youtubeTrack(sg, src);
       const play = h('button', { class: 'source-btn', type: 'button', 'aria-label': t('playTitle', { title: y.title }), onclick: () => app.playYouTube(sg, src) },
         icon('play'), h('span', { class: 'source-name' }, y.title),
-        h('span', { class: 'dim' }, [y.channelTitle, KIND_KEYS[src.kind] ? t(KIND_KEYS[src.kind]) : null, t('sourceYouTube')].filter(Boolean).join(' · ')));
+        h('span', { class: 'dim' }, [y.channelTitle, KIND_KEYS[src.kind] ? t(KIND_KEYS[src.kind]) : null, t('sourceYouTube'), isRefused(y.videoId) ? t('ytRefusedHere') : null].filter(Boolean).join(' · ')));
       // Videos share the one queue with native songs (spec 3.4).
       const queue = h('button', { class: 'icon-btn source-queue', type: 'button', 'aria-label': `${t('addToQueue')}: ${y.title}`, title: t('addToQueue'),
         onclick: () => { app.player.addToQueue(item); toast(t('addedToQueueToast')); } }, icon('queue'));

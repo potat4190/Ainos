@@ -219,6 +219,7 @@ class App {
     this.player.addEventListener('change', () => this.onPlayerChange());
     this.player.addEventListener('debug', () => this.scheduleRight(400));
     this.player.addEventListener('error', (e) => toast(e.detail.message, { error: true }));
+    this.player.addEventListener('notice', (e) => toast(e.detail.message));
     this.player.addEventListener('downloads', () => this.renderLibrary());
     this.connect.addEventListener('change', () => { this.renderPlayerBar(); this.scheduleRight(); });
     this.connect.addEventListener('error', (e) => toast(e.detail.message || t('remoteCommandFailed'), { error: true }));
@@ -577,7 +578,8 @@ class App {
     if (!this.player) return;
     const v = this.player.view();
     for (const row of document.querySelectorAll('.tl-row')) {
-      const on = !!v.track && row.dataset.trackId === v.track.id && (!v.contextUri || !row.dataset.ctx || row.dataset.ctx === v.contextUri);
+      // A video standing in for one YouTube refused here lights up that one's row.
+      const on = !!v.track && row.dataset.trackId === (v.track.replaces || v.track.id) && (!v.contextUri || !row.dataset.ctx || row.dataset.ctx === v.contextUri);
       row.classList.toggle('playing', on);
       const n = row.querySelector('.n');
       if (!n) continue;

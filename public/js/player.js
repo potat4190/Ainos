@@ -16,10 +16,10 @@
 //    one is already buffered on the spare deck, the next one starts early and
 //    the two decks fade across on an equal-power curve (crossfade.js).
 
-import { api, tracksByIds, rememberTracks } from './api.js';
+import { api, tracksByIds, rememberTracks, youtubeTrack } from './api.js';
 import { t } from './i18n.js';
 import { crossfadeMs, shouldStartCrossfade, fadeCurve, equalPowerGains } from './crossfade.js';
-import { mountYouTube, STATE as YT_STATE } from './youtube.js';
+import { mountYouTube, STATE as YT_STATE, REFUSED_CODES, noteRefused, forgetRefused, nextVideo } from './youtube.js';
 
 export const LOUDNESS_TARGETS = { loud: -11, normal: -14, quiet: -19 };
 const PREFETCH_WINDOW_MS = 30_000;
@@ -227,12 +227,12 @@ export class Player extends EventTarget {
     return this.context?.tracks[this.order[i]] || null;
   }
 
-  async startTrack(track, { reason = 'clickrow', positionMs = 0, autoplay = true } = {}) {
+  async startTrack(track, { reason = 'clickrow', positionMs = 0, autoplay = true, tried } = {}) {
     if (!track) return;
     if (track.youtube) {
       // A video in the queue (or transferred here) plays in the app's visible YouTube box.
       const mount = this.youtubeMount?.(track);
-      if (mount) this.playYouTube(track, mount.host, { title: mount.title, reason, positionMs, autoplay });
+      if (mount) this.playYouTube(track, mount.host, { title: mount.title, reason, positionMs, autoplay, tried });
       return;
     }
     this.stopYouTube({ silent: true }); // a native song replaces the video
@@ -681,21 +681,30 @@ export class Player extends EventTarget {
    * player, mounted in `host`, which the caller keeps visible. Native audio
    * pauses; the player bar's controls then drive the embed. `track` is the
    * song record shown in the player bar, with `youtube: { videoId, ... }`.
+   * When YouTube refuses the video here, another video of the same song plays
+   * in its place (`track.replaces` is then the id of the one it stands in for);
+   * `tried` holds the videos already tried for that place.
    */
-  playYouTube(track, host, { title, reason = 'clickrow', positionMs = 0, autoplay = true } = {}) {
+  playYouTube(track, host, { title, reason = 'clickrow', positionMs = 0, autoplay = true, tried = new Set() } = {}) {
     this.stopYouTube({ silent: true });
     this.#endCrossfade();
     this.#endSession('endplay');
     this.pause();
     this.loadToken++; // a native song still loading must not start over the video
-    rememberTracks([track]);
-    const y = { track, playing: autoplay, problem: null, ctrl: null, msPlayed: 0, since: null };
+    const plain = { ...track };
+    delete plain.replaces; // the place it stands in for belongs to this play, not to the video
+    rememberTracks([plain]);
+    const y = { track, playing: autoplay, problem: null, ctrl: null, msPlayed: 0, since: null, tried: new Set([...tried, track.youtube.videoId]) };
     this.yt = y;
     y.ctrl = mountYouTube(host, {
       videoId: track.youtube.videoId, title, volume: this.settings.volume, muted: this.settings.muted,
-      onProblem: (reason) => {
+      onProblem: (reason, code) => {
         if (this.yt !== y) return;
         console.info('[ainos] YouTube player:', reason);
+        if (REFUSED_CODES.has(code)) {
+          noteRefused(track.youtube.videoId);
+          this.#playAnotherVideo(y, y.playing);
+        }
         y.problem = reason;
         y.playing = false; // nothing is playing: the bar must not say it is
         this.#changed();
@@ -706,6 +715,7 @@ export class Player extends EventTarget {
         if (state === YT_STATE.PLAYING) {
           y.playing = true;
           y.problem = null;
+          forgetRefused(track.youtube.videoId);
           if (y.ended) this.#beginYouTubeSession('playbtn', y.ctrl.currentMs()); // played again after it finished
           else if (y.pendingStart) this.#logYouTubeStart(y.pendingStart); // it was loaded paused and starts now
           y.since ??= Date.now();
@@ -728,6 +738,26 @@ export class Player extends EventTarget {
     this.#beginYouTubeSession(reason, positionMs);
     this.#changed();
     this.reportState(true);
+  }
+
+  /**
+   * YouTube refused video `y` here: play the song's next video in its place,
+   * if it has one that wasn't refused here and wasn't tried yet. Without one,
+   * the video's own problem stays shown, with its link to YouTube.
+   */
+  async #playAnotherVideo(y, autoplay) {
+    const songId = y.track.song_id;
+    if (!songId) return;
+    let song;
+    try { song = await api.get(`/api/songs/${encodeURIComponent(songId)}`); } catch { return; }
+    if (this.yt !== y) return; // something else is playing by now
+    const source = nextVideo(song.sources || [], y.tried);
+    if (!source) return;
+    const record = { id: song.id, name: song.title, artist: { name: song.artist }, language: song.language };
+    const track = { ...youtubeTrack(record, source), replaces: y.track.replaces || y.track.id };
+    this.#emit('notice', { message: t('ytPlayingAnother') });
+    this.stopYouTube({ silent: true, reason: 'trackerror' });
+    this.startTrack(track, { reason: 'trackerror', autoplay, tried: y.tried });
   }
 
   // A video's play is logged like a song's, with its source instead of a track
@@ -770,7 +800,8 @@ export class Player extends EventTarget {
 
   /** The list the video is being played from (a playlist, Liked Songs), or null when it was picked or queued by itself. */
   #videoContext() {
-    return this.context && this.trackAt(this.index)?.id === this.yt.track.id ? this.context : null;
+    const id = this.yt.track.replaces || this.yt.track.id;
+    return this.context && this.trackAt(this.index)?.id === id ? this.context : null;
   }
 
   /** What the UI should show, whether playback is local or on another device. */
@@ -850,7 +881,10 @@ export class Player extends EventTarget {
     this.userQueue = state.user_queue?.length ? await tracksByIds(state.user_queue) : [];
     this.shuffle = !!state.shuffle;
     this.repeat = state.repeat || 'off';
-    const current = state.track_id ? (await tracksByIds([state.track_id]))[0] : this.trackAt(this.index);
+    let current = state.track_id ? (await tracksByIds([state.track_id]))[0] : this.trackAt(this.index);
+    // A video standing in on the other device for one YouTube refused there keeps that one's place here.
+    const there = this.trackAt(this.index);
+    if (whole && current?.youtube && there?.youtube && current.id !== there.id && current.song_id === there.song_id) current = { ...current, replaces: there.id };
     this.resumeState = null;
     await this.startTrack(current || this.trackAt(this.index), { reason, positionMs: state.position_ms || 0, autoplay: play });
   }

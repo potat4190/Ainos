@@ -41,6 +41,8 @@ export default {
     kindBacking: 'Backing track',
     ytFallback: 'YouTube couldn’t play this here.',
     ytWatch: 'Watch on YouTube ↗',
+    ytPlayingAnother: 'YouTube won’t play that video here, so another video of this song is playing.',
+    ytRefusedHere: 'Didn’t play here last time',
     ytFrameTitle: 'YouTube video player: {title}',
     ytPlaysFrom: 'Plays in YouTube’s own player, from the official channel.',
     ytVideoLabel: 'Official video on YouTube',

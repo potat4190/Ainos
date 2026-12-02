@@ -13,6 +13,7 @@ import { parseHymnNumber } from './hymn-number.js';
 import { romanize, hasDevanagari, SCRIPTS } from './translit.js';
 import { presentButton } from './present-song.js';
 import { addVideo } from './catalog-admin.js';
+import { playableFirst } from './youtube.js';
 
 const enc = encodeURIComponent;
 const SCRIPT_KEY = 'ainos.hymnScript';
@@ -164,7 +165,7 @@ async function hymn(el, hymnalId, number, app) {
   const { byLabel, order } = hymnSections(d, d.hymnal.language);
 
   // Listen: the hymn's YouTube recording when it has one (the owner adds the links).
-  const video = (d.sources || []).find((s) => s.source === 'youtube' && s.youtube);
+  const video = playableFirst(d.sources || []).find((s) => s.source === 'youtube' && s.youtube); // one YouTube refused here lately only if it has no other
   const hymnSong = { id: d.song.id, name: d.song.title, artist: { name: d.song.artist || d.hymnal.name }, language: d.song.language, sources: [video] };
   const item = video ? youtubeTrack(hymnSong, video) : null;
   const listen = video
