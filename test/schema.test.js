@@ -75,3 +75,36 @@ test('new tables use text ids, not identity columns (which would need a sequence
     assert.doesNotMatch(m[2], /GENERATED .* AS IDENTITY/i, `${m[1]} uses an identity column`);
   }
 });
+
+test('SQLite: a database from before pending_permission gains it, keeps its statuses, and sessions gain admin_verified_at', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ainos-schema-'));
+  const file = path.join(dir, 'old.db');
+  try {
+    // Today's schema, then wound back: the four statuses, and no admin mode on sessions.
+    let db = openDb(file);
+    const song = (id, status) => db.prepare("INSERT INTO songs (id, title, artist, language, copyright_status, created_at, updated_at) VALUES (?, 't', 'a', 'ne', ?, 0, 0)").run(id, status);
+    db.exec(`
+      ALTER TABLE songs ADD COLUMN cs_old TEXT CHECK (cs_old IN ('public_domain', 'committee_attributed', 'licensed', 'restricted'));
+      ALTER TABLE songs DROP COLUMN copyright_status;
+      ALTER TABLE songs RENAME COLUMN cs_old TO copyright_status;
+      ALTER TABLE sessions DROP COLUMN admin_verified_at;`);
+    song('old-1', 'licensed');
+    song('old-2', null);
+    assert.throws(() => song('old-3', 'pending_permission'), /CHECK/);
+    db.close();
+
+    for (let i = 0; i < 2; i++) { // and again: nothing more to do
+      db = openDb(file);
+      const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'songs'").get().sql;
+      assert.match(sql, /'pending_permission'/);
+      assert.deepEqual(db.prepare("SELECT id, copyright_status FROM songs WHERE id LIKE 'old-%' ORDER BY id").all().map((r) => ({ ...r })),
+        [{ id: 'old-1', copyright_status: 'licensed' }, { id: 'old-2', copyright_status: null }]);
+      assert.ok(db.prepare('PRAGMA table_info(sessions)').all().some((c) => c.name === 'admin_verified_at'));
+      if (i === 0) song('new-1', 'pending_permission');
+      assert.throws(() => db.prepare("UPDATE songs SET copyright_status = 'unknown' WHERE id = 'new-1'").run(), /CHECK/);
+      db.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

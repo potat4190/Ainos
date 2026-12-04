@@ -25,6 +25,8 @@ export default {
     acDeletePassword: 'Your password',
     acDeleteConfirm: 'Delete my account',
     errWrongPassword: 'That isn’t your password.',
+    errCommonPassword: 'That password is too common or too easy to guess. Try a longer phrase of your own.',
+    errPasswordHasUsername: 'Your password can’t contain your username.',
     errCatalogAdmin: 'This account manages the catalog. Take it off the catalog admin list first.',
   },
 };

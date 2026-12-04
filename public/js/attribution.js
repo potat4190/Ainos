@@ -72,5 +72,7 @@ export function attributionLines(a, { language = null } = {}) {
   const rights = rightsLine(a);
   if (rights) lines.push(rights);
   if (a.copyright_status === 'restricted') lines.push({ key: 'held', parts: [part(t('attrRestricted'), null)] });
+  // Only an admin in admin mode is ever sent one of these (server/hymnal-routes.js).
+  if (a.copyright_status === 'pending_permission') lines.push({ key: 'held', parts: [part(t('attrPending'), null)] });
   return lines;
 }

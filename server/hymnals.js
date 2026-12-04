@@ -32,10 +32,16 @@ export async function hymnNumbers(store, hymnalId) {
   return out;
 }
 
-/** SQL condition: hymnal h is usable by a user who belongs to these churches. */
-export function visibleTo(orgIds) {
+/**
+ * SQL condition: hymnal h is usable by a user who belongs to these churches.
+ * admin: a catalog admin in admin mode (server/admin.js) also sees global
+ * hymnals still waiting for their permission note, to review them; never
+ * another church's.
+ */
+export function visibleTo(orgIds, { admin = false } = {}) {
   const orgs = orgIds.length ? ` OR h.org_id IN (${inList(orgIds)})` : '';
-  return { sql: `h.permission_note IS NOT NULL AND trim(h.permission_note) <> '' AND (h.org_id IS NULL${orgs})`, params: orgIds };
+  const permitted = admin ? '' : "h.permission_note IS NOT NULL AND trim(h.permission_note) <> '' AND ";
+  return { sql: `${permitted}(h.org_id IS NULL${orgs})`, params: orgIds };
 }
 
 /**
@@ -47,8 +53,19 @@ export function visibleTo(orgIds) {
  */
 export const restrictedHidden = () => !/^(0|false|no|off)$/i.test(String(process.env.EXCLUDE_RESTRICTED_LYRICS ?? '').trim());
 
-/** SQL condition: song `s` isn't held back as restricted (always true while EXCLUDE_RESTRICTED_LYRICS is off). */
-export const cleared = (s) => (restrictedHidden() ? `(${s}.copyright_status IS NULL OR ${s}.copyright_status <> 'restricted')` : '1 = 1');
+/**
+ * SQL condition: song `s` may be shown as far as its rights go. A song
+ * pending_permission is never shown, whatever the setting; a restricted one is
+ * hidden while EXCLUDE_RESTRICTED_LYRICS is on. admin: a catalog admin in
+ * admin mode (server/admin.js), who sees both, to review them. Only the
+ * hymnbook's own routes pass it; songOpen never does, so playing, presenting,
+ * search and setlists stay closed to pending songs, admins included.
+ */
+export const cleared = (s, { admin = false } = {}) => {
+  if (admin) return '1 = 1';
+  const held = restrictedHidden() ? "'restricted', 'pending_permission'" : "'pending_permission'";
+  return `(${s}.copyright_status IS NULL OR ${s}.copyright_status NOT IN (${held}))`;
+};
 
 /**
  * SQL condition: song `s` (an alias of songs) may be shown to these churches'
@@ -69,12 +86,20 @@ export function songOpen(s, orgIds) {
   };
 }
 
-/** Hymnals a listener may open in the hymnbook: global ones, and their own churches'. */
-export async function userHymnals(store, orgIds) {
-  const v = visibleTo(orgIds);
-  const rows = await store.all(`SELECT h.id, h.name, h.language, (SELECT count(*) FROM hymnal_entries e JOIN songs s ON s.id = e.song_id WHERE e.hymnal_id = h.id AND ${cleared('s')}) AS entries
+/**
+ * Hymnals a listener may open in the hymnbook: global ones, and their own
+ * churches'; one with no hymn they may read is left out. admin (admin mode):
+ * also hymnals awaiting permission, each with how many of its hymns are
+ * pending and whether it has its permission note (public).
+ */
+export async function userHymnals(store, orgIds, { admin = false } = {}) {
+  const v = visibleTo(orgIds, { admin });
+  const extra = admin ? `, (SELECT count(*) FROM hymnal_entries e JOIN songs s ON s.id = e.song_id WHERE e.hymnal_id = h.id AND s.copyright_status = 'pending_permission') AS pending,
+    h.permission_note` : '';
+  const rows = await store.all(`SELECT h.id, h.name, h.language, (SELECT count(*) FROM hymnal_entries e JOIN songs s ON s.id = e.song_id WHERE e.hymnal_id = h.id AND ${cleared('s', { admin })}) AS entries${extra}
     FROM hymnals h WHERE ${v.sql}`, v.params);
-  return rows.map((r) => ({ id: r.id, name: r.name, language: r.language, entries: Number(r.entries) }))
+  return rows.filter((r) => admin || Number(r.entries) > 0)
+    .map((r) => ({ id: r.id, name: r.name, language: r.language, entries: Number(r.entries), ...(admin ? { pending: Number(r.pending), public: !!r.permission_note?.trim() } : {}) }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -85,19 +110,24 @@ export async function userHymnals(store, orgIds) {
  */
 export const hymnalCredit = (row) => (row?.credit ? { text: row.credit, license: row.license || null, url: row.license_url || null } : null);
 
-/** One hymnal a listener may open, or null. */
-export async function userHymnal(store, orgIds, hymnalId) {
+/** One hymnal a listener may open, or null. admin (admin mode): also one awaiting permission, saying whether it is public. */
+export async function userHymnal(store, orgIds, hymnalId, { admin = false } = {}) {
   if (typeof hymnalId !== 'string' || !hymnalId || hymnalId.length > 64) return null;
-  const v = visibleTo(orgIds);
-  const row = await store.get(`SELECT h.id, h.name, h.language, h.credit, h.license, h.license_url FROM hymnals h WHERE h.id = ? AND ${v.sql}`, [hymnalId, ...v.params]);
-  return row ? { id: row.id, name: row.name, language: row.language, credit: hymnalCredit(row) } : null;
+  const v = visibleTo(orgIds, { admin });
+  const row = await store.get(`SELECT h.id, h.name, h.language, h.credit, h.license, h.license_url, h.permission_note FROM hymnals h WHERE h.id = ? AND ${v.sql}`, [hymnalId, ...v.params]);
+  if (!row) return null;
+  const out = { id: row.id, name: row.name, language: row.language, credit: hymnalCredit(row) };
+  return admin ? { ...out, public: !!row.permission_note?.trim() } : out;
 }
 
-/** A hymnal's hymns in number order: [{ number, song_id, title }]. */
-export async function hymnalEntries(store, hymnalId) {
-  const rows = await store.all(`SELECT e.number, e.song_id, s.title FROM hymnal_entries e JOIN songs s ON s.id = e.song_id
-    WHERE e.hymnal_id = ? AND ${cleared('s')} ORDER BY e.number`, [hymnalId]);
-  return rows.map((r) => ({ number: Number(r.number), song_id: r.song_id, title: r.title }));
+/**
+ * A hymnal's hymns in number order: [{ number, song_id, title }]. admin
+ * (admin mode): pending and restricted hymns too, each with its status.
+ */
+export async function hymnalEntries(store, hymnalId, { admin = false } = {}) {
+  const rows = await store.all(`SELECT e.number, e.song_id, s.title, s.copyright_status FROM hymnal_entries e JOIN songs s ON s.id = e.song_id
+    WHERE e.hymnal_id = ? AND ${cleared('s', { admin })} ORDER BY e.number`, [hymnalId]);
+  return rows.map((r) => ({ number: Number(r.number), song_id: r.song_id, title: r.title, ...(admin ? { status: r.copyright_status || null } : {}) }));
 }
 
 /**

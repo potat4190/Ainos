@@ -1,10 +1,12 @@
 // Account routes (spec 5.5, S20): display name, password, log out everywhere,
-// delete the account. None of them for the shared demo accounts.
-// Registered by createApp (server/app.js) with the shared context.
+// delete the account, and a catalog admin's admin mode. None of them for the
+// shared demo accounts. Registered by createApp (server/app.js) with the
+// shared context.
 import { HttpError, sendJson, readJson } from './http.js';
-import { hashPassword, verifyPassword, validateCredentials, createSession, sessionCookie, clearCookie, rateLimit } from './auth.js';
+import { hashPassword, verifyPassword, validateCredentials, createSession, sessionCookie, clearCookie, rateLimit, setSessionAdminVerified } from './auth.js';
 import { noDemo } from './demo.js';
-import { isAdmin } from './admin.js';
+import { isAdmin, assertAdmin, adminModeUntil } from './admin.js';
+import { assertGoodPassword, passwordProblem } from './password-policy.js';
 import { audit } from './audit.js';
 import { str } from './validate.js';
 import { inList } from './store.js';
@@ -43,6 +45,7 @@ export function register(ctx) {
   r.post('/api/me/password', auth(noDemo(async ({ req, res, user }) => {
     const body = await readJson(req);
     validateCredentials(user.username, body.new_password);
+    assertGoodPassword(body.new_password, { username: user.username, admin: isAdmin(user, adminIds) });
     const old = await confirmPassword(user, body.password);
     const hash = await hashPassword(body.new_password);
     // All or nothing, and only over the password that was confirmed: of two changes at once, one wins.
@@ -55,6 +58,35 @@ export function register(ctx) {
     hub.drop(user.id);
     sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(token, secureOf(req)) });
   })));
+
+  // Admin mode (server/admin.js): a catalog admin enters their password again,
+  // and this session may see and clear hymns awaiting permission for an hour.
+  // The password tries are the ones every password check shares (5 a minute,
+  // 30 a day per account), and a weak admin password can't turn it on.
+  r.post('/api/admin/verify', auth(async ({ req, res, user }) => {
+    assertAdmin(user, adminIds);
+    const { password } = await readJson(req);
+    try {
+      await confirmPassword(user, password);
+    } catch (err) {
+      if (err.code === 'wrong_password') await audit(store, { userId: user.id, action: 'admin.verify_failed', targetType: 'user', targetId: String(user.id) });
+      throw err;
+    }
+    const weak = passwordProblem(password, { username: user.username, admin: true });
+    if (weak) {
+      throw new HttpError(403, `Admin mode needs a stronger password: change yours in Settings first. ${weak.message}`, 'weak_admin_password');
+    }
+    const now = Date.now();
+    await setSessionAdminVerified(store, user.token, now);
+    await audit(store, { userId: user.id, action: 'admin.verify', targetType: 'user', targetId: String(user.id), now });
+    sendJson(res, 200, { ok: true, admin_mode_until: adminModeUntil({ ...user, adminVerifiedAt: now }, adminIds, now) });
+  }));
+
+  // End admin mode on this session (it also ends on its own after an hour, and with the session).
+  r.delete('/api/admin/verify', auth(async ({ res, user }) => {
+    await setSessionAdminVerified(store, user.token, null);
+    sendJson(res, 200, { ok: true, admin_mode_until: null });
+  }));
 
   // "Log out all devices": every session of the user, this one included.
   r.post('/api/sessions/revoke-all', auth(noDemo(async ({ req, res, user }) => {

@@ -27,6 +27,18 @@ export default {
     scriptRomanName: 'Roman letters',
     scriptBothName: 'Devanagari and Roman',
     hbRepeat: '{section} again',
+    // Marks only a catalog admin in admin mode ever sees (server/hymnal-routes.js)
+    pendingBadge: 'Pending Permission (Admin Only)',
+    pendingBadgeHelp: 'Awaiting permission from its rights holders: only admins in admin mode can see it.',
+    restrictedBadge: 'Restricted (Admin Only)',
+    restrictedBadgeHelp: 'Its rights aren’t cleared: hidden from listeners.',
+    pendingBadgeShort: 'Pending',
+    restrictedBadgeShort: 'Restricted',
+    hbAllHeld: 'Every hymn in this book',
+    hbPendingCount: '{n} awaiting permission',
+    hbNotPublic: 'Admin only',
+    hbNotPublicHelp: 'Listeners can’t open this yet: it has no permission recorded, or its words are held back.',
+    hbAdminOnlyListen: 'Not played or shared until it is public',
     // The hymnal's credit and license (e.g. Creative Commons attribution), and
     // a note that Roman letters are spelled out by Ainos, not part of the source.
     hbCredit: 'Credit',

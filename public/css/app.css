@@ -630,6 +630,18 @@ dialog h2 { margin-bottom: 16px; }
 .attribution a:hover { color: var(--text); }
 .attribution .attr-credit { margin: 4px 0; color: inherit; font-size: inherit; }
 .hb-foot .attribution { margin-top: 0; padding-top: 0; border-top: 0; }
+
+/* Admin mode (admin-mode.js): marks on hymns only an admin can see, and the
+   rights-status control. Subtle amber, so they read as a note, not an alarm. */
+.pending-badge { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; border: 1px solid rgba(245, 165, 36, .45); background: rgba(245, 165, 36, .1); color: #f5c56b; font-size: 11.5px; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+.pending-badge-sm { padding: 0 7px; font-size: 10.5px; }
+.hb-badge-row { margin-top: 8px; }
+.hb-entry .pending-badge { margin-left: auto; flex: none; }
+.hb-admin { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; max-width: 720px; margin: 8px 0 12px; padding: 12px 14px; }
+.hb-admin p { margin: 0; }
+.hb-admin-note { justify-content: flex-start; }
+.hb-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
+.hb-status-select { max-width: 100%; }
 .lyrics .attribution { margin: 32px 8px 0; font-size: 12px; }
 
 /* Copyright, attribution and takedown (legal.js): #/legal and /legal.html. */

@@ -2,33 +2,76 @@ import crypto from 'node:crypto';
 import { HttpError, parseCookies } from './http.js';
 import { inList } from './store.js';
 
-const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 32 };
+// Passwords are hashed with scrypt, a memory-hard adaptive function, at
+// OWASP's recommended cost (N=2^15, r=8, p=3: 32 MiB and ~0.1 s a hash), with
+// a random 16-byte salt each. The cost is stored in each hash
+// ("scrypt$N=32768,r=8,p=3$salt$hash"), so it can rise later: verifyPassword
+// reads it, and needsRehash() tells login to hash again at the current cost.
+// Hashes from before ("scrypt$16384$salt$hash") were made with r=8, p=1.
+const SCRYPT = Object.freeze({ N: 32768, r: 8, p: 3, keylen: 32 });
+// What a stored hash may ask for: enough for today's cost and a raise, not a
+// denial of service from one bad row.
+const LIMITS = { maxN: 1 << 20, maxR: 32, maxP: 16, maxMemory: 256 * 1024 * 1024 };
+const maxmemFor = ({ N, r }) => 128 * N * r * 2;
 export const SESSION_COOKIE = 'ainos_session';
 const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
 
 // scrypt is CPU-heavy; the async version keeps the event loop free while hashing.
 const scrypt = (password, salt, keylen, opts) =>
-  new Promise((resolve, reject) => crypto.scrypt(password, salt, keylen, opts, (err, key) => (err ? reject(err) : resolve(key))));
-const encode = (salt, hash) => `scrypt$${SCRYPT.N}$${salt.toString('base64')}$${hash.toString('base64')}`;
+  new Promise((resolve, reject) => crypto.scrypt(password, salt, keylen, { ...opts, maxmem: maxmemFor(opts) }, (err, key) => (err ? reject(err) : resolve(key))));
+const encode = (salt, hash) => `scrypt$N=${SCRYPT.N},r=${SCRYPT.r},p=${SCRYPT.p}$${salt.toString('base64')}$${hash.toString('base64')}`;
+
+/** A stored hash's parts, or null if it isn't one this code made. */
+function parseHash(stored) {
+  const parts = typeof stored === 'string' ? stored.split('$') : [];
+  if (parts.length !== 4 || parts[0] !== 'scrypt') return null;
+  let cost;
+  if (/^\d+$/.test(parts[1])) cost = { N: Number(parts[1]), r: 8, p: 1 };
+  else {
+    const m = /^N=(\d+),r=(\d+),p=(\d+)$/.exec(parts[1]);
+    if (!m) return null;
+    cost = { N: Number(m[1]), r: Number(m[2]), p: Number(m[3]) };
+  }
+  const powerOfTwo = cost.N > 1 && (cost.N & (cost.N - 1)) === 0;
+  if (!powerOfTwo || cost.N > LIMITS.maxN || cost.r < 1 || cost.r > LIMITS.maxR || cost.p < 1 || cost.p > LIMITS.maxP) return null;
+  if (128 * cost.N * cost.r > LIMITS.maxMemory) return null;
+  const salt = Buffer.from(parts[2], 'base64');
+  const hash = Buffer.from(parts[3], 'base64');
+  if (salt.length < 16 || hash.length < 32) return null;
+  return { ...cost, salt, hash };
+}
 
 export async function hashPassword(password) {
   const salt = crypto.randomBytes(16);
-  return encode(salt, await scrypt(password, salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p }));
+  return encode(salt, await scrypt(password, salt, SCRYPT.keylen, SCRYPT));
 }
 
 /** Synchronous variant for the catalog generator. */
 export function hashPasswordSync(password) {
   const salt = crypto.randomBytes(16);
-  return encode(salt, crypto.scryptSync(password, salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p }));
+  return encode(salt, crypto.scryptSync(password, salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p, maxmem: maxmemFor(SCRYPT) }));
 }
 
 export async function verifyPassword(password, stored) {
-  if (!stored) return false;
-  const [algo, n, saltB64, hashB64] = stored.split('$');
-  if (algo !== 'scrypt') return false;
-  const expected = Buffer.from(hashB64, 'base64');
-  const actual = await scrypt(password, Buffer.from(saltB64, 'base64'), expected.length, { N: Number(n), r: SCRYPT.r, p: SCRYPT.p });
-  return crypto.timingSafeEqual(expected, actual);
+  const h = parseHash(stored);
+  if (!h || typeof password !== 'string') return false;
+  const actual = await scrypt(password, h.salt, h.hash.length, { N: h.N, r: h.r, p: h.p });
+  return crypto.timingSafeEqual(h.hash, actual);
+}
+
+/** Whether a stored hash was made at a lower cost than today's (login then stores a new one). */
+export function needsRehash(stored) {
+  const h = parseHash(stored);
+  return !h || h.N !== SCRYPT.N || h.r !== SCRYPT.r || h.p !== SCRYPT.p;
+}
+
+// Checked against when a username is unknown, so a login takes as long either way.
+let dummyHash = null;
+/** Spend a password check's time without a real hash (unknown usernames). */
+export async function verifyNothing(password) {
+  dummyHash ??= await hashPassword(crypto.randomBytes(16).toString('hex'));
+  await verifyPassword(typeof password === 'string' ? password : '', dummyHash);
+  return false;
 }
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -47,6 +90,11 @@ export async function createSession(store, userId, { ttlMs = SESSION_TTL_MS } = 
   const now = Date.now();
   await store.run('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)', [sha256(token), userId, now, now + ttlMs]);
   return token;
+}
+
+/** Admin mode (server/admin.js) for this one session: when the password was entered again, or null to end it. */
+export async function setSessionAdminVerified(store, token, at) {
+  await store.run('UPDATE sessions SET admin_verified_at = ? WHERE token_hash = ?', [at, sha256(token)]);
 }
 
 /** The church demo's "Viewing as" role for this one session (null = its real role). */
@@ -86,7 +134,8 @@ export const clearCookie = ({ secure = false } = {}) => `${SESSION_COOKIE}=; Pat
 export async function userFromRequest(store, req) {
   const token = parseCookies(req)[SESSION_COOKIE];
   if (!token) return null;
-  const row = await store.get(`SELECT u.id, u.username, u.display_name, u.language, s.expires_at, s.demo_role
+  if (typeof token !== 'string' || token.length > 100) return null;
+  const row = await store.get(`SELECT u.id, u.username, u.display_name, u.language, s.expires_at, s.demo_role, s.admin_verified_at
               FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`, [sha256(token)]);
   if (!row) return null;
   if (row.expires_at < Date.now()) {
@@ -94,7 +143,11 @@ export async function userFromRequest(store, req) {
     return null;
   }
   // demoRole only ever matters for the church demo in the demo church (orgs.js requireRole).
-  return { id: row.id, username: row.username, display_name: row.display_name, language: row.language || 'en', token, demoRole: row.demo_role ?? null };
+  // adminVerifiedAt only for a catalog admin, in admin mode (admin.js adminModeUntil).
+  return {
+    id: row.id, username: row.username, display_name: row.display_name, language: row.language || 'en', token,
+    demoRole: row.demo_role ?? null, adminVerifiedAt: row.admin_verified_at == null ? null : Number(row.admin_verified_at),
+  };
 }
 
 /**

@@ -6,9 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { sqliteStore, postgresStore, inList } from './store.js';
 import { Router, HttpError, sendJson, readJson, serveFile, serveRange, safeJoin } from './http.js';
 import {
-  hashPassword, verifyPassword, validateCredentials, createSession, destroySession, purgeExpiredSessions, sessionCookie, clearCookie,
-  userFromRequest, liveSessions, rateLimiter, rateLimit, purgeRateLimits, signMediaPath, verifyMediaSignature,
+  hashPassword, verifyPassword, verifyNothing, needsRehash, validateCredentials, createSession, destroySession, purgeExpiredSessions, sessionCookie, clearCookie,
+  userFromRequest, liveSessions, rateLimiter, rateLimit, rateLimitAllows, purgeRateLimits, signMediaPath, verifyMediaSignature,
 } from './auth.js';
+import { assertGoodPassword } from './password-policy.js';
 import { Catalog, videoSourceId } from './catalog.js';
 import { Recommender } from './recommend.js';
 import { EventPipeline, STREAM_THRESHOLD_MS } from './events.js';
@@ -23,7 +24,7 @@ import { createYouTube } from './youtube.js';
 import { createLiveSearch } from './live-search.js';
 import { createSearch } from './search.js';
 import { WORSHIP_CHANNELS } from '../scripts/worship-channels.js';
-import { parseAdminIds, assertAdmin, isAdmin } from './admin.js';
+import { parseAdminIds, assertAdmin, isAdmin, adminModeUntil } from './admin.js';
 import { audit } from './audit.js';
 import { memberOrgIds, lockUser } from './orgs.js';
 import { songOpen } from './hymnals.js';
@@ -126,6 +127,7 @@ export async function createApp({
     if (!(await loginLimiter(clientIp(req)))) throw new HttpError(429, 'Too many attempts, wait a minute', 'rate_limited');
     const { username, password, display_name, language } = await readJson(req);
     validateCredentials(username, password);
+    assertGoodPassword(password, { username });
     const taken = () => new HttpError(409, 'That username is taken', 'username_taken');
     // The demo accounts may not exist yet in a database (they are created on
     // first use); nobody else may claim their names.
@@ -148,13 +150,28 @@ export async function createApp({
   r.post('/api/auth/login', async ({ req, res }) => {
     if (!(await loginLimiter(clientIp(req)))) throw new HttpError(429, 'Too many attempts, wait a minute', 'rate_limited');
     const { username, password } = await readJson(req);
-    const row = typeof username === 'string' ? await store.get('SELECT id, password_hash FROM users WHERE lower(username) = lower(?) AND is_simulated = 0', [username]) : null;
-    if (!row || typeof password !== 'string' || !(await verifyPassword(password, row.password_hash))) throw new HttpError(401, 'Wrong username or password', 'bad_credentials');
+    const wrong = () => new HttpError(401, 'Wrong username or password', 'bad_credentials');
+    if (typeof username !== 'string' || username.length > 64 || typeof password !== 'string' || password.length > 200) throw wrong();
+    // Besides the per-address limit: 10 wrong passwords in 15 minutes lock that
+    // account's sign-in for the rest of the window, from any address. Only
+    // failures count, so its owner signing in often is never locked out.
+    const failures = `login:${username.toLowerCase()}:failed`;
+    const failureLimit = { limit: 10, windowSec: 900, message: 'Too many wrong passwords for this account, try again in a few minutes' };
+    if (!(await rateLimitAllows(store, failures, failureLimit))) await rateLimit(store, failures, failureLimit);
+    const row = await store.get('SELECT id, password_hash FROM users WHERE lower(username) = lower(?) AND is_simulated = 0', [username]);
+    // An unknown name costs the same hashing time, so timing doesn't tell which names exist.
+    if (!(row ? await verifyPassword(password, row.password_hash) : await verifyNothing(password))) {
+      await rateLimit(store, failures, failureLimit);
+      throw wrong();
+    }
+    // A hash made at an older, lower cost is replaced at today's (auth.js needsRehash).
+    const rehash = needsRehash(row.password_hash) ? await hashPassword(password) : null;
     // Under a lock: a password changed (which ends every session) while this one was being checked lets nobody in.
     const token = await store.tx(async (t) => {
       await lockUser(t, row.id);
       const now = await t.get('SELECT password_hash FROM users WHERE id = ?', [row.id]);
-      if (now?.password_hash !== row.password_hash) throw new HttpError(401, 'Wrong username or password', 'bad_credentials');
+      if (now?.password_hash !== row.password_hash) throw wrong();
+      if (rehash) await t.run('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?', [rehash, row.id, row.password_hash]);
       return createSession(t, row.id);
     });
     sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(token, { secure: isSecure(req, { trustProxy }) }) });
@@ -181,7 +198,7 @@ export async function createApp({
   r.get('/api/me', auth(async ({ res, user }) => {
     sendJson(res, 200, {
       id: user.id, username: user.username, display_name: user.display_name, language: songLanguage(user.language),
-      is_demo: isDemo(user), is_admin: isAdmin(user, adminIds), live_search: !!youtube?.hasKey && !isDemo(user), stream_threshold_ms: STREAM_THRESHOLD_MS, bible_version: await bibleVersionOf(user.id),
+      is_demo: isDemo(user), is_admin: isAdmin(user, adminIds), admin_mode_until: adminModeUntil(user, adminIds), live_search: !!youtube?.hasKey && !isDemo(user), stream_threshold_ms: STREAM_THRESHOLD_MS, bible_version: await bibleVersionOf(user.id),
     });
   }));
 

@@ -17,6 +17,7 @@ export default {
     attrCommitteeNoSource: 'Credited to the hymnal’s publishing committee',
     attrLicensed: 'Used by permission',
     attrRestricted: 'Rights not yet cleared: hidden from listeners until they are',
+    attrPending: 'Awaiting permission from the rights holders: shown to admins only',
     attrNivNotice: 'Scripture quotations taken from The Holy Bible, New International Version® NIV®. Copyright © 1973, 1978, 1984, 2011 by Biblica, Inc.™ Used by permission. All rights reserved worldwide.',
     attrReport: 'Copyright and takedown',
 

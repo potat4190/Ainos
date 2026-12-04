@@ -105,7 +105,7 @@ after(async () => { await srv?.close(); });
 test('the hymnbook: import, open by number, page through, re-import, permission withdrawn', async () => {
   const store = srv.app.store;
   const r = await importHymnal(store, sample(), { now: 1000 });
-  assert.deepEqual(r, { id: 'sample-hymnal', name: SAMPLE.name, hymns: 3, added: 3, updated: 0, removed: 0 });
+  assert.deepEqual(r, { id: 'sample-hymnal', name: SAMPLE.name, hymns: 3, added: 3, updated: 0, removed: 0, pending: 0 });
   const audit = await store.all("SELECT action FROM audit_log WHERE action = 'hymnal.import' AND target_id = 'sample-hymnal'");
   assert.equal(audit.length, 1);
 
