@@ -84,7 +84,7 @@ export function flattenDeck(deck) {
 /**
  * Open the Present dialog for a deck: { title, items: [{ id, kind, title, slides, source, hasTimings }], style? }.
  * style: the setlist's background (else this device's last one); onStyle(style) runs when
- * Start is pressed with a different one (a setlist saves it). onKeepLyrics({ title, text,
+ * Start is pressed with a different one (a setlist saves it). onKeepLyrics({ title, text, liveId,
  * afterItemId }): lyrics added during the presentation may also be kept (the church's
  * songs and the setlist); null when the user may not.
  */
@@ -240,6 +240,7 @@ class Session {
     this.alive = true;
     this.cleanups = [];
     this.fsEntered = false;
+    this.fsLost = false;
     this.startedAt = Date.now();
     this.prevFocus = document.activeElement;
     this.computeGroups();
@@ -408,9 +409,9 @@ class Session {
         const cur = this.slides[this.index];
         const afterItemId = where === 'end' || cur.kind === 'end' ? null : str(this.items[cur.itemIndex]?.id) || null;
         const item = lyricsItem(title, text, `live-${++this.liveCount}`);
-        if (keep && this.onKeepLyrics) await this.onKeepLyrics({ title: item.title, text, afterItemId }); // fails → the dialog shows why and stays
+        if (!this.fits(item)) throw new Error(t('prLyricsTooMany', { n: MAX_SLIDES })); // before keeping, so a retry makes no second song
+        if (keep && this.onKeepLyrics) await this.onKeepLyrics({ title: item.title, text, afterItemId, liveId: item.id }); // fails → the dialog shows why and stays
         const at = this.insertItem(item, where);
-        if (at < 0) throw new Error(t('prLyricsTooMany', { n: MAX_SLIDES }));
         say(keep ? t('prLyricsKept', { title: item.title }) : t('prLyricsAdded', { title: item.title }));
         if (show) this.go(at, { user: true });
         return true;
@@ -419,6 +420,10 @@ class Session {
         this.lyricsOpen = false;
         if (!this.alive) return;
         if (this.where === 'screen' && !blackBefore) this.toggleBlack(false);
+        if (this.fsLost) { // back to full screen; closing with a button click allows it, Esc doesn't (the show then stays in the window)
+          this.fsLost = false;
+          document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })?.catch(() => {});
+        }
         this.root.focus({ preventScroll: true });
       },
     });
@@ -429,9 +434,15 @@ class Session {
    * before the end slide ('end'); the current slide stays where it is. Returns the index of
    * the item's first slide, or -1 if it has none or the deck would be too long.
    */
+  /** Whether an item's slides can go into the deck (it has some, and the deck stays within MAX_SLIDES). */
+  fits(item) {
+    const n = flattenDeck({ items: [item] }).length;
+    return n > 0 && this.slides.length - 1 + n <= MAX_SLIDES;
+  }
+
   insertItem(item, where = 'after') {
+    if (!this.fits(item)) return -1;
     const flat = flattenDeck({ items: [item] });
-    if (!flat.length || this.slides.length - 1 + flat.length > MAX_SLIDES) return -1;
     const itemIndex = this.items.length;
     this.items.push(item);
     for (const s of flat) s.itemIndex = itemIndex;
@@ -480,7 +491,9 @@ class Session {
 
     if (this.where === 'screen') {
       const onFs = () => {
-        if (document.fullscreenElement) this.fsEntered = true;
+        if (document.fullscreenElement) { this.fsEntered = true; this.fsLost = false; }
+        // Esc while typing lyrics leaves full screen (the browser's own key): that isn't "end the show".
+        else if (this.fsEntered && this.lyricsOpen) this.fsLost = true;
         else if (this.fsEntered) this.end();
       };
       document.addEventListener('fullscreenchange', onFs);

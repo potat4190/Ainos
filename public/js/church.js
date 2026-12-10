@@ -284,13 +284,17 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
 
   // Lyrics added during a presentation, kept: one of the church's songs, put in this setlist
   // after the item that was showing (or at the end). Only for those who may edit both.
-  const keepLyrics = can('song.edit') && can('setlist.edit') ? async ({ title, text, afterItemId }) => {
+  // liveId: the presentation's id for the added item, so lyrics added after it go after it here too.
+  const keepLyrics = can('song.edit') && can('setlist.edit') ? async ({ title, text, afterItemId, liveId = null }) => {
     try {
       const song = await api.post(orgUrl(org.id, '/songs'), { title, text, language: hasDevanagari(text) ? 'ne' : org.default_language });
       const items = [...setlist.items];
-      const i = afterItemId ? items.findIndex((x) => x.id === afterItemId) : -1;
-      items.splice(i >= 0 ? i + 1 : items.length, 0, { kind: 'song', song_id: song.id });
+      const id = afterItemId && idNow.has(afterItemId) ? idNow.get(afterItemId) : afterItemId;
+      const i = id ? items.findIndex((x) => x.id === id) : -1;
+      const at = i >= 0 ? i + 1 : items.length;
+      items.splice(at, 0, { kind: 'song', song_id: song.id });
       await save(items);
+      if (liveId && setlist.items[at]?.song_id === song.id) idNow.set(liveId, setlist.items[at].id);
     } catch (err) { throw new Error(errorText(err)); }
   } : null;
   // Words that aren't in any song yet, straight onto the screen: paste, then the Present dialog.
@@ -348,8 +352,16 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
   const stripCount = h('span', { class: 'ch-count' });
 
   // Every change replaces the whole item list on the server, which answers with the saved setlist.
+  // The items come back in the order sent but with new ids; idNow follows an id a running
+  // presentation knows (its deck was fetched before) to the item's id now.
+  const idNow = new Map();
   const save = async (items) => {
     setlist = await api.put(orgUrl(org.id, `/setlists/${enc(setlist.id)}/items`), { items: items.map(itemBody) });
+    if (setlist.items.length === items.length) {
+      const next = new Map(items.map((x, j) => [x.id, setlist.items[j].id]).filter(([a]) => a));
+      for (const [k, v] of idNow) idNow.set(k, next.get(v) ?? null);
+      for (const [a, b] of next) if (!idNow.has(a)) idNow.set(a, b);
+    } else idNow.clear();
     await refresh();
   };
   const add = async (item, label) => {
