@@ -315,6 +315,8 @@ dialog h2 { margin-bottom: 16px; }
 .field input, .field textarea, .field select { background: var(--panel-3); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font-weight: 400; }
 .field textarea { min-height: 80px; resize: vertical; }
 .field-help { font-weight: 400; }
+.field-check label { display: flex; align-items: flex-start; gap: 10px; font-weight: 500; line-height: 1.4; cursor: pointer; }
+.field-check input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); }
 .dialog-intro { margin: -8px 0 16px; }
 .dialog-wide { width: min(94vw, 640px); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }

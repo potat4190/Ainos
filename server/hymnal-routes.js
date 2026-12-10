@@ -10,7 +10,8 @@
 // change a catalog hymn's status, so a hymn can go public once it is cleared.
 import { HttpError, sendJson, readJson } from './http.js';
 import { memberOrgIds } from './orgs.js';
-import { int, oneOf } from './validate.js';
+import { int, oneOf, str } from './validate.js';
+import { publishHymnal, unpublishHymnal, PUBLISH_STATUSES, PUBLISH_LIMITS } from './hymnal-import.js';
 import { userHymnals, userHymnal, hymnalEntries, cleared, songOpen } from './hymnals.js';
 import { songLyrics } from './listener-routes.js';
 import { songAttribution, COPYRIGHT_STATUSES, PENDING } from './attribution.js';
@@ -100,5 +101,37 @@ export function register({ r, store, auth, catalog, adminIds }) {
       });
     }
     sendJson(res, 200, { ok: true, id: song.id, copyright_status: status, pending: status === PENDING, public: await isOpen(song.id, []) });
+  }));
+
+  // Make a global hymnal public, once its permission is given: the admin
+  // records the permission note (who, when, terms) and the credit line shown
+  // with every hymn, and confirms; its hymns awaiting permission take the
+  // chosen status. Admin mode only, like the status toggle above; a church's
+  // own hymnal is 404 (not the catalog's).
+  const hymnalId = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : null);
+  r.put('/api/admin/hymnals/:id/public', auth(async ({ req, res, user, params }) => {
+    assertAdminMode(user, adminIds);
+    await rateLimit(store, `user:${user.id}:hymnal-publish`, { limit: 30, windowSec: 3600, message: 'Too many changes, try again later' });
+    const body = await readJson(req);
+    const permission = str(body.permission, { name: 'permission', min: 10, max: PUBLISH_LIMITS.permission, multiline: true });
+    const credit = str(body.credit, { name: 'credit', min: 1, max: PUBLISH_LIMITS.credit });
+    const status = body.status == null ? PUBLISH_STATUSES[0] : oneOf(body.status, PUBLISH_STATUSES, { name: 'status' });
+    if (body.confirm !== true) throw new HttpError(400, 'Confirm that you have permission to publish these words', 'invalid_input');
+    const id = hymnalId(params.id);
+    const out = id ? await publishHymnal(store, id, { permission, credit, status, userId: user.id }) : null;
+    if (!out) throw notFound('Hymnbook');
+    const shown = (await userHymnals(store, [])).find((x) => x.id === out.id);
+    sendJson(res, 200, { ok: true, id: out.id, public: true, published: out.published, hymns: shown?.entries ?? 0 });
+  }));
+
+  // Take a global hymnal back out of sight (e.g. on a takedown request): its
+  // permission note is cleared, which hides every hymn that came with it.
+  r.delete('/api/admin/hymnals/:id/public', auth(async ({ res, user, params }) => {
+    assertAdminMode(user, adminIds);
+    await rateLimit(store, `user:${user.id}:hymnal-publish`, { limit: 30, windowSec: 3600, message: 'Too many changes, try again later' });
+    const id = hymnalId(params.id);
+    const out = id ? await unpublishHymnal(store, id, { userId: user.id }) : null;
+    if (!out) throw notFound('Hymnbook');
+    sendJson(res, 200, { ok: true, id: out.id, public: false });
   }));
 }

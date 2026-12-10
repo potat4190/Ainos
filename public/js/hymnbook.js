@@ -6,7 +6,7 @@
 //
 // Routes: #/hymnbook (the one book, or a list), #/hymnbook/<id> (its index),
 // #/hymnbook/<id>/<number> (one hymn).
-import { h, icon, clear, safely, toast } from './ui.js';
+import { h, icon, clear, safely, toast, formDialog } from './ui.js';
 import { api, youtubeTrack } from './api.js';
 import { t, sectionName } from './i18n.js';
 import { parseHymnNumber } from './hymn-number.js';
@@ -59,6 +59,43 @@ function adminModeCard(app) {
   if (!isCatalogAdmin(app)) return null;
   const on = inAdminMode(app);
   return h('div', { class: 'box hb-admin' }, h('p', { class: 'small' }, t(on ? 'amShelfOn' : 'amShelfOff')), adminModeButton(app));
+}
+
+/**
+ * Admin mode, on one of the catalog's hymnbooks: whether listeners can read
+ * it, with the button that makes it public (recording the permission and the
+ * credit line, and clearing its held hymns) or hides it again.
+ */
+function publishCard(app, book) {
+  if (!inAdminMode(app) || !book.global) return null;
+  const url = `/api/admin/hymnals/${enc(book.id)}/public`;
+  const makePublic = safely(async () => {
+    const r = await formDialog({
+      title: t('hbPubTitle'), intro: t('hbPubIntro'), submitLabel: t('hbPubSubmit'), wide: true,
+      fields: [
+        { name: 'permission', label: t('hbPubPermission'), type: 'textarea', rows: 4, max: 1000, min: 10, required: true, help: t('hbPubPermissionHelp') },
+        { name: 'credit', label: t('hbPubCredit'), max: 300, required: true, value: book.credit?.text || '', help: t('hbPubCreditHelp') },
+        { name: 'status', label: t('hbPubStatus'), type: 'select', value: 'committee_attributed', options: [['committee_attributed', t('amStatusCommittee')], ['public_domain', t('amStatusPublicDomain')], ['licensed', t('amStatusLicensed')]] },
+        { name: 'confirm', label: t('hbPubConfirm'), type: 'checkbox', required: true },
+      ],
+      onSubmit: (v) => api.put(url, { permission: v.permission, credit: v.credit, status: v.status, confirm: v.confirm === true }),
+    });
+    if (!r) return;
+    toast(r.hymns === 1 ? t('hbPubDone1') : t('hbPubDone', { n: r.hymns }));
+    app.hymnals = null;
+    await onStart(app);
+    app.route();
+  });
+  const makePrivate = safely(async () => {
+    const r = await formDialog({ title: t('hbPrivTitle'), intro: t('hbPrivIntro'), submitLabel: t('hbPrivSubmit'), danger: true, onSubmit: () => api.del(url) });
+    if (!r) return;
+    toast(t('hbPrivDone'));
+    await onStart(app);
+    app.route();
+  });
+  return h('div', { class: 'box hb-admin hb-publish' },
+    h('p', { class: 'small' }, book.public ? null : h('span', { class: 'pending-badge' }, t('hbNotPublic')), book.public ? null : ' ', t(book.public ? 'hbPubShown' : 'hbPubHidden')),
+    h('button', { type: 'button', class: `btn btn-sm ${book.public ? 'btn-ghost' : 'btn-primary'}`, onclick: book.public ? makePrivate : makePublic }, t(book.public ? 'hbMakePrivate' : 'hbMakePublic')));
 }
 
 /** A catalog hymn's rights status, changed by an admin in admin mode (e.g. once its permission is given). */
@@ -175,7 +212,7 @@ async function index(el, hymnalId, params, app) {
       h('h1', { class: 'hb-title', lang: book.language }, book.name),
       h('div', { class: 'dim small' }, entries.length === 1 ? t('hbHymn1') : t('hbHymns', { n: entries.length })),
       allHeld ? h('div', { class: 'hb-badge-row' }, allHeld, ' ', h('span', { class: 'dim small' }, t('hbAllHeld'))) : null),
-    book.public === false ? h('p', { class: 'box hb-admin hb-admin-note small' }, h('span', { class: 'pending-badge' }, t('hbNotPublic')), ' ', t('hbNotPublicHelp')) : null,
+    publishCard(app, book) || (book.public === false ? h('p', { class: 'box hb-admin hb-admin-note small' }, h('span', { class: 'pending-badge' }, t('hbNotPublic')), ' ', t('hbNotPublicHelp')) : null),
     h('div', { class: 'hb-findbar' }, find, h('p', { class: 'dim small' }, t('hbFindHelp'))),
     note, list, creditLine(book.credit));
   render();

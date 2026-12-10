@@ -388,6 +388,91 @@ test('the importer: no permission note only when every hymn is pending; --keep-s
   assert.equal(JSON.parse(audit.details).pending, 3);
 });
 
+test('making a hymnbook public: admin mode only, a catalog hymnbook, a permission note, confirmed, same-origin, audited; and hiding it again', async () => {
+  const url = '/api/admin/hymnals/test-pending/public';
+  const body = { permission: 'Test fixture: permission given for these tests only.', credit: 'Test credit line for the published book', status: 'committee_attributed', confirm: true };
+  const statuses = async () => (await store.all(`SELECT copyright_status AS s FROM songs WHERE id IN (${P.map(() => '?').join(', ')}) ORDER BY id`, P)).map((r) => r.s);
+  // Nobody but an admin in admin mode.
+  assert.equal((await anon.putJson(url, body)).status, 401);
+  assert.equal((await anon.del(url)).status, 401);
+  assert.equal((await listener.putJson(url, body)).json.error.code, 'not_admin');
+  assert.equal((await listener.del(url)).status, 403);
+  const off = await admin.putJson(url, body);
+  assert.equal(off.status, 403);
+  assert.equal(off.json.error.code, 'admin_unverified');
+  assert.equal((await admin.del(url)).json.error.code, 'admin_unverified');
+  assert.equal((await turnOn(admin)).status, 200);
+  // Bad input: no note (or one too short or long), no credit, a status that keeps it hidden, not confirmed.
+  const { confirm: _confirm, ...unconfirmed } = body;
+  for (const bad of [{ ...body, permission: '' }, { ...body, permission: 'too short' }, { ...body, permission: 'x'.repeat(1001) }, { ...body, permission: 7 },
+    { ...body, credit: '' }, { ...body, credit: 'x'.repeat(301) }, { ...body, status: 'pending_permission' }, { ...body, status: 'restricted' }, { ...body, status: 'bogus' },
+    { ...body, confirm: false }, { ...body, confirm: 'true' }, unconfirmed]) {
+    const r = await admin.putJson(url, bad);
+    assert.equal(r.status, 400, `${JSON.stringify(bad).slice(0, 90)}: ${r.text}`);
+  }
+  // Not one of the catalog's hymnbooks: unknown, malformed, a church's own.
+  for (const id of ['nope', 'x'.repeat(65), "a' OR '1'='1", 'test-church-book']) {
+    assert.equal((await admin.putJson(`/api/admin/hymnals/${encodeURIComponent(id)}/public`, body)).status, 404, id);
+    assert.equal((await admin.del(`/api/admin/hymnals/${encodeURIComponent(id)}/public`)).status, 404, id);
+  }
+  assert.equal((await store.get("SELECT permission_note FROM hymnals WHERE id = 'test-church-book'")).permission_note, 'Test fixture only.');
+  // Another site can't do it (CSRF), nor a form post.
+  assert.equal((await admin.putJsonWith(url, body, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await admin.putJsonWith(url, body, { Origin: 'https://evil.example' })).status, 403);
+  const form = await fetch(srv.base + url, { method: 'PUT', headers: { Cookie: admin.cookie, 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'confirm=true' });
+  assert.equal(form.status, 415);
+  assert.equal((await listener.get('/api/hymnals/test-pending')).status, 404, 'still hidden');
+  assert.deepEqual(await statuses(), ['pending_permission', 'pending_permission', 'pending_permission']);
+
+  // Made public: the note and credit recorded, the held hymns cleared, audited.
+  const ok = await admin.putJson(url, body);
+  assert.equal(ok.status, 200, ok.text);
+  assert.deepEqual([ok.json.public, ok.json.published, ok.json.hymns], [true, 3, 3]);
+  const row = await store.get("SELECT permission_note, credit FROM hymnals WHERE id = 'test-pending'");
+  assert.deepEqual([row.permission_note, row.credit], [body.permission, body.credit]);
+  assert.deepEqual(await statuses(), ['committee_attributed', 'committee_attributed', 'committee_attributed']);
+  const audit = await store.get("SELECT user_id, details FROM audit_log WHERE action = 'hymnal.publish' AND target_id = 'test-pending' ORDER BY created_at DESC LIMIT 1");
+  assert.equal(audit.user_id, adminId);
+  assert.deepEqual(JSON.parse(audit.details), { name: 'Test Pending Hymnal', status: 'committee_attributed', published: 3, was_public: false, credit_changed: true });
+  // Every listener sees it now: the shelf, the index, a hymn with its credit, its song page, search, a church's picker. Still not without an account.
+  assert.ok((await listener.get('/api/hymnals')).json.some((x) => x.id === 'test-pending' && x.entries === 3));
+  assert.deepEqual((await listener.get('/api/hymnals/test-pending')).json.entries.map((e) => e.number), [1, 2, 3]);
+  const one = await listener.get('/api/hymnals/test-pending/hymns/1');
+  assert.equal(one.status, 200);
+  assert.ok(one.text.includes(MARK.p1));
+  assert.equal(one.json.attribution.copyright_status, 'committee_attributed');
+  assert.equal(one.json.hymnal.credit.text, body.credit);
+  assert.equal(one.json.admin_only, undefined);
+  assert.equal((await listener.get(`/api/songs/${P[0]}`)).status, 200);
+  assert.ok((await listener.get(`/api/search?q=${MARK.p1}`)).text.includes(P[0]));
+  assert.ok((await listener.get(`/api/orgs/${orgId}/hymnals`)).json.some((x) => x.id === 'test-pending'));
+  assert.equal((await anon.get('/api/hymnals/test-pending/hymns/1')).status, 401);
+  assert.equal((await admin.get('/api/hymnals/test-pending')).json.public, true);
+
+  // Re-importing the file with --keep-status leaves what the admin decided: note, credit and statuses.
+  await importHymnal(store, pendingFile(), { now: 4, keepStatus: true });
+  const kept = await store.get("SELECT permission_note, credit FROM hymnals WHERE id = 'test-pending'");
+  assert.deepEqual([kept.permission_note, kept.credit], [body.permission, body.credit]);
+  assert.equal((await listener.get('/api/hymnals/test-pending/hymns/1')).status, 200);
+
+  // Hidden again (e.g. a takedown): gone for listeners everywhere, statuses kept, audited.
+  const hide = await admin.del(url);
+  assert.deepEqual([hide.status, hide.json.public], [200, false]);
+  assert.equal((await store.get("SELECT permission_note FROM hymnals WHERE id = 'test-pending'")).permission_note, null);
+  assert.ok(!(await listener.get('/api/hymnals')).json.some((x) => x.id === 'test-pending'));
+  assert.equal((await listener.get('/api/hymnals/test-pending/hymns/1')).status, 404);
+  assert.equal((await listener.get(`/api/songs/${P[0]}`)).status, 404);
+  noLeaks(await listener.get(`/api/search?q=${MARK.p1}`), 'search once hidden');
+  assert.deepEqual(await statuses(), ['committee_attributed', 'committee_attributed', 'committee_attributed']);
+  assert.ok(await store.get("SELECT 1 AS x FROM audit_log WHERE action = 'hymnal.unpublish' AND target_id = 'test-pending'"));
+  assert.equal((await admin.get('/api/hymnals/test-pending')).json.public, false, 'admin mode still reads it');
+
+  // Back as the other tests found it: every hymn pending, no note.
+  await importHymnal(store, pendingFile(), { now: 5 });
+  assert.deepEqual(await statuses(), ['pending_permission', 'pending_permission', 'pending_permission']);
+  await admin.del('/api/admin/verify');
+});
+
 test('nothing static or cached holds them: the service worker never caches the API, and docs serve Markdown only', async () => {
   const sw = fs.readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
   assert.match(sw, /if \(url\.pathname\.startsWith\('\/api\/'\)\) return; \/\/ always live/);

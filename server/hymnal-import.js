@@ -171,7 +171,9 @@ export function checkHymnal(data, { orgId = null } = {}) {
  * Write a checked hymnal in one transaction. orgId set = that church's own
  * hymnal (its songs are the church's); null = every church may use it.
  * keepStatus: hymns already imported keep the copyright_status they have
- * (e.g. what admins cleared in admin mode); new hymns take the file's.
+ * (e.g. what admins cleared in admin mode); new hymns take the file's. A file
+ * without a permission note then also leaves the hymnal's note, and the credit
+ * of a hymnal made public in admin mode, as they are (publishHymnal).
  * → { id, name, hymns, added, updated, removed, pending }
  */
 export async function importHymnal(store, data, { orgId = null, now = Date.now(), keepStatus = false } = {}) {
@@ -185,7 +187,12 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
   await store.tx(async (t) => {
     const existing = await t.get('SELECT id, org_id FROM hymnals WHERE id = ?', [hymnal.id]);
     if (existing && existing.org_id !== orgId) throw new HymnalFileError([`Hymnal ${hymnal.id} belongs to ${existing.org_id ? 'a church' : 'every church'}; import it the same way, or give the file another id`]);
-    if (existing) {
+    if (existing && keepStatus && !hymnal.permission) {
+      // What admins decided in admin mode stays: the permission note and the
+      // credit they gave when making the hymnal public (publishHymnal).
+      await t.run('UPDATE hymnals SET name = ?, language = ?, license = ?, license_url = ?, credit = CASE WHEN permission_note IS NULL THEN ? ELSE credit END WHERE id = ?',
+        [hymnal.name, hymnal.language, hymnal.license, hymnal.licenseUrl, hymnal.credit, hymnal.id]);
+    } else if (existing) {
       await t.run('UPDATE hymnals SET name = ?, language = ?, permission_note = ?, permission_at = ?, credit = ?, license = ?, license_url = ? WHERE id = ?',
         [hymnal.name, hymnal.language, hymnal.permission, now, hymnal.credit, hymnal.license, hymnal.licenseUrl, hymnal.id]);
     } else {
@@ -245,6 +252,52 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
       details: { name: hymnal.name, license: hymnal.license, permission: !!hymnal.permission, hymns: hymns.length, added, updated, removed, pending, keep_status: keepStatus }, now });
   });
   return { id: hymnal.id, name: hymnal.name, hymns: hymns.length, added, updated, removed, pending };
+}
+
+/** The rights statuses a hymnal's held hymns may take when it is made public. */
+export const PUBLISH_STATUSES = Object.freeze(['committee_attributed', 'public_domain', 'licensed']);
+export const PUBLISH_LIMITS = Object.freeze({ permission: 1000, credit: 300 });
+
+/**
+ * Make a global hymnal public once its permission is given: record the
+ * permission note (who gave it, when, on what terms; never shown, kept as the
+ * record) and the credit line shown with every hymn, and move its hymns that
+ * are awaiting permission to `status` (restricted hymns stay restricted). One
+ * transaction, audited. A church's own hymnal isn't the catalog's to change.
+ * → { id, name, published } (how many hymns left pending_permission), or null for no such global hymnal.
+ */
+export async function publishHymnal(store, hymnalId, { permission, credit, status = 'committee_attributed', userId = null, now = Date.now() }) {
+  if (!PUBLISH_STATUSES.includes(status)) throw new Error(`status must be one of ${PUBLISH_STATUSES.join(', ')}`);
+  let out = null;
+  await store.tx(async (t) => {
+    const row = await t.get('SELECT id, name, permission_note, credit FROM hymnals WHERE id = ? AND org_id IS NULL', [hymnalId]);
+    if (!row) return;
+    const { changes } = await t.run(`UPDATE songs SET copyright_status = ?, updated_at = ? WHERE org_id IS NULL AND copyright_status = ?
+      AND id IN (SELECT song_id FROM hymnal_entries WHERE hymnal_id = ?)`, [status, now, PENDING, row.id]);
+    await t.run('UPDATE hymnals SET permission_note = ?, permission_at = ?, credit = ? WHERE id = ?', [permission, now, credit, row.id]);
+    await audit(t, { userId, action: 'hymnal.publish', targetType: 'hymnal', targetId: row.id,
+      details: { name: row.name, status, published: Number(changes) || 0, was_public: !!row.permission_note?.trim(), credit_changed: row.credit !== credit }, now });
+    out = { id: row.id, name: row.name, published: Number(changes) || 0 };
+  });
+  return out;
+}
+
+/**
+ * Take a global hymnal back out of sight: its permission note is cleared,
+ * which alone hides every hymn that came with it (server/hymnals.js
+ * songOpen), wherever its words were shown. Statuses stay as they are, so
+ * publishing again needs only the note. → { id, name } or null.
+ */
+export async function unpublishHymnal(store, hymnalId, { userId = null, now = Date.now() } = {}) {
+  let out = null;
+  await store.tx(async (t) => {
+    const row = await t.get('SELECT id, name, permission_note FROM hymnals WHERE id = ? AND org_id IS NULL', [hymnalId]);
+    if (!row) return;
+    await t.run('UPDATE hymnals SET permission_note = NULL, permission_at = ? WHERE id = ?', [now, row.id]);
+    await audit(t, { userId, action: 'hymnal.unpublish', targetType: 'hymnal', targetId: row.id, details: { name: row.name, was_public: !!row.permission_note?.trim() }, now });
+    out = { id: row.id, name: row.name };
+  });
+  return out;
 }
 
 /**

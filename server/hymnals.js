@@ -114,10 +114,11 @@ export const hymnalCredit = (row) => (row?.credit ? { text: row.credit, license:
 export async function userHymnal(store, orgIds, hymnalId, { admin = false } = {}) {
   if (typeof hymnalId !== 'string' || !hymnalId || hymnalId.length > 64) return null;
   const v = visibleTo(orgIds, { admin });
-  const row = await store.get(`SELECT h.id, h.name, h.language, h.credit, h.license, h.license_url, h.permission_note FROM hymnals h WHERE h.id = ? AND ${v.sql}`, [hymnalId, ...v.params]);
+  const row = await store.get(`SELECT h.id, h.name, h.language, h.credit, h.license, h.license_url, h.permission_note, h.org_id FROM hymnals h WHERE h.id = ? AND ${v.sql}`, [hymnalId, ...v.params]);
   if (!row) return null;
   const out = { id: row.id, name: row.name, language: row.language, credit: hymnalCredit(row) };
-  return admin ? { ...out, public: !!row.permission_note?.trim() } : out;
+  // global: the catalog's own (admins may make it public or private), not a church's.
+  return admin ? { ...out, public: !!row.permission_note?.trim(), global: row.org_id === null } : out;
 }
 
 /**

@@ -15,14 +15,17 @@
 //   ncb-bal-korus.json  the children's choruses
 //   ncb-scripture.json  the Scripture printed at the front (the Lord's Prayer)
 // The output is the book's words: keep it out of the repository (private/ is
-// git-ignored) and import it only where admins alone can see it.
+// git-ignored). Imported as it is, admins alone can see it; it becomes public only once
+// an admin records its permission (admin mode: Make public; or import-hymnal.js --publish).
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { preetiToUnicode, preetiNumber } from './preeti.js';
 
 const SOURCE = 'Nepali Christiya Bhajan';
-const CREDIT = 'Nepali Christiya Bhajan. Copyright in the words remains with their writers, translators and publishers; shown to admins only until permission is given.';
+// Shown with every hymn. While the hymns are pending, only admins see them; making the
+// hymnal public (admin mode, or import-hymnal.js --publish) can give the rights holders' own line.
+const CREDIT = 'Nepali Christiya Bhajan. Copyright in the words remains with their writers, translators and publishers.';
 const STATUS = 'pending_permission';
 
 // The parts of the book, in order: each numbers its songs from 1.
