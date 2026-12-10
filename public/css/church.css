@@ -262,3 +262,5 @@ a.ch-row-title { color: inherit; }
 .ch-bg-label { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
 .ch-bg-swatch { width: 72px; flex: none; }
 .ch-bg-name { font-size: 13.5px; }
+.ch-head-btns { display: flex; flex-direction: column; align-items: stretch; gap: 8px; flex: none; }
+@media (max-width: 640px) { .ch-head-btns { margin-left: auto; } }

@@ -12,11 +12,15 @@ import { renderSlide } from './stage.js';
 import { mountYouTube, STATE as YT_STATE } from '../youtube.js';
 import { cleanStyle, background, DEFAULT_STYLE } from '../backgrounds.js';
 import { bgPicker, bgPreview, bgName, rememberedStyle, rememberStyle } from './bg-picker.js';
+import { addLyricsDialog, lyricsItem } from './add-lyrics.js';
 
 const NEXT_KEYS = new Set(['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Spacebar']);
 const PREV_KEYS = new Set(['ArrowLeft', 'ArrowUp', 'PageUp']);
 const PAUSE_KEYS = new Set(['p', 'P', 'k', 'K', 'MediaPlayPause']);
 const BLACK_KEYS = new Set(['b', 'B', '.']); // most clickers' "black screen" button sends B or .
+const LYRICS_KEYS = new Set(['l', 'L']);
+/** A key aimed at a field or a dialog (adding lyrics, the background pop-over's own controls) is not a slide change. */
+const typing = (e) => !!e.target?.closest?.('input, textarea, select, [contenteditable="true"], dialog');
 const POPUP_FEATURES = 'popup,width=1024,height=576,left=80,top=80';
 const MAX_SLIDES = 2000;
 
@@ -80,9 +84,11 @@ export function flattenDeck(deck) {
 /**
  * Open the Present dialog for a deck: { title, items: [{ id, kind, title, slides, source, hasTimings }], style? }.
  * style: the setlist's background (else this device's last one); onStyle(style) runs when
- * Start is pressed with a different one (a setlist saves it).
+ * Start is pressed with a different one (a setlist saves it). onKeepLyrics({ title, text,
+ * afterItemId }): lyrics added during the presentation may also be kept (the church's
+ * songs and the setlist); null when the user may not.
  */
-export function openPresentDialog(deck, { onStyle = null } = {}) {
+export function openPresentDialog(deck, { onStyle = null, onKeepLyrics = null } = {}) {
   if (active) active.end();
   const slides = flattenDeck(deck);
   if (!slides.length) { toast(t('prEmpty')); return; }
@@ -169,7 +175,7 @@ export function openPresentDialog(deck, { onStyle = null } = {}) {
       // Must run inside the click (user gesture).
       const fs = document.documentElement.requestFullscreen?.({ navigationUI: 'hide' });
       dlg.close();
-      active = new Session(deck, slides, { where: 'screen', mode: choice.mode, sessionId, style, onStyle });
+      active = new Session(deck, slides, { where: 'screen', mode: choice.mode, sessionId, style, onStyle, onKeepLyrics });
       active.unlockAudio();
       fs?.catch?.(() => {});
     } else {
@@ -181,7 +187,7 @@ export function openPresentDialog(deck, { onStyle = null } = {}) {
         return;
       }
       dlg.close();
-      const session = new Session(deck, slides, { where: 'presenter', mode: choice.mode, win, sessionId, style, onStyle });
+      const session = new Session(deck, slides, { where: 'presenter', mode: choice.mode, win, sessionId, style, onStyle, onKeepLyrics });
       active = session;
       session.unlockAudio();
       placeWindow(win).then((placed) => session.setPlaced(placed));
@@ -215,9 +221,12 @@ async function placeWindow(win) {
 }
 
 class Session {
-  constructor(deck, slides, { where, mode, win = null, sessionId, style = DEFAULT_STYLE, onStyle = null }) {
+  constructor(deck, slides, { where, mode, win = null, sessionId, style = DEFAULT_STYLE, onStyle = null, onKeepLyrics = null }) {
     this.deckTitle = str(deck.title);
-    this.items = deck.items;
+    this.items = [...deck.items]; // lyrics added live are appended (slides can sit anywhere)
+    this.onKeepLyrics = onKeepLyrics;
+    this.liveCount = 0;
+    this.lyricsOpen = false;
     this.slides = [...slides, { id: 'end', itemIndex: -1, kind: 'end', title: t('prEndOfPresentation'), lines: [] }];
     this.where = where;
     this.mode = mode;
@@ -233,15 +242,7 @@ class Session {
     this.fsEntered = false;
     this.startedAt = Date.now();
     this.prevFocus = document.activeElement;
-    // [first, last] slide index of the item each slide belongs to.
-    this.group = [];
-    for (let i = 0; i < this.slides.length;) {
-      let j = i;
-      const ii = this.slides[i].itemIndex;
-      while (ii >= 0 && j + 1 < this.slides.length && this.slides[j + 1].itemIndex === ii) j++;
-      for (let k = i; k <= j; k++) this.group[k] = [i, j];
-      i = j + 1;
-    }
+    this.computeGroups();
     // Automatic mode state.
     this.autoSet = new Set(mode === 'auto' ? this.items.map((it, i) => (isAutoItem(it) ? i : -1)).filter((i) => i >= 0) : []);
     this.failed = new Set();
@@ -264,6 +265,18 @@ class Session {
     document.body.append(this.root);
     this.listen();
     this.go(0, { user: true });
+  }
+
+  /** [first, last] slide index of the item each slide belongs to. */
+  computeGroups() {
+    this.group = [];
+    for (let i = 0; i < this.slides.length;) {
+      let j = i;
+      const ii = this.slides[i].itemIndex;
+      while (ii >= 0 && j + 1 < this.slides.length && this.slides[j + 1].itemIndex === ii) j++;
+      for (let k = i; k <= j; k++) this.group[k] = [i, j];
+      i = j + 1;
+    }
   }
 
   /** Called inside the Start click so later play() calls are allowed without another gesture. */
@@ -307,6 +320,7 @@ class Session {
     this.reopenBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', hidden: true, onclick: () => this.reopen() }, t('prReopen'));
     this.blackBadge = h('span', { class: 'pr-badge pr-black-badge', hidden: true }, t('prBlackScreen'));
     this.blackBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', 'aria-pressed': 'false', title: t('prBlackHint'), onclick: () => this.toggleBlack() }, t('prBlackScreen'));
+    const lyricsBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', title: t('prLyricsHint'), onclick: () => this.addLyrics() }, icon('plus'), t('prAddLyrics'));
     // The background, changed live from a pop-over.
     this.bgPop = h('div', { class: 'pr-bg-pop', hidden: true, role: 'dialog', 'aria-label': t('prBackground') },
       bgPicker(this.style, (style) => this.setStyle(style)).el);
@@ -314,16 +328,7 @@ class Session {
     this.autoText = h('span', { class: 'pr-auto-text' });
     this.playBtn = this.mode === 'auto' ? btn('play', t('prPlayPause'), () => this.togglePlay(), 'pr-play-btn') : null;
     this.strip = h('div', { class: 'pr-strip', role: 'list' });
-    this.thumbs = this.slides.map((s, i) => {
-      const st = h('div', { class: 'stage pr-thumb-stage' });
-      const b = h('button', {
-        class: `pr-thumb${this.group[i][0] === i && i > 0 ? ' pr-thumb-item' : ''}`,
-        type: 'button', role: 'listitem', 'aria-label': t('prSlideOf', { n: i + 1, m: this.slides.length }),
-        onclick: () => this.go(i, { user: true }),
-      }, st, h('span', { class: 'pr-thumb-no' }, String(i + 1)));
-      this.strip.append(b);
-      return { b, st };
-    });
+    this.buildThumbs();
     this.root = h('div', { class: 'pr-overlay pr-presenter', tabindex: '-1', role: 'region', 'aria-label': t('prPresenterView') },
       h('header', { class: 'pr-top' },
         h('strong', { class: 'pr-top-title' }, t('prPresenterView')),
@@ -331,7 +336,7 @@ class Session {
         h('span', { class: `pr-badge${this.mode === 'auto' ? ' pr-badge-auto' : ''}` }, this.mode === 'auto' ? t('prAutoBadge') : t('prManualBadge')),
         this.audStatus, this.reopenBtn, this.blackBadge,
         h('span', { class: 'pr-spacer' }),
-        this.bgBtn, this.blackBtn,
+        lyricsBtn, this.bgBtn, this.blackBtn,
         h('span', { class: 'pr-time' }, icon('clock'), this.clock),
         h('span', { class: 'pr-time' }, h('span', { class: 'pr-dim' }, `${t('prElapsed')} `), this.elapsed),
         h('button', { class: 'btn btn-sm pr-end-btn', type: 'button', onclick: () => this.end() }, icon('close'), t('prEnd'))),
@@ -349,6 +354,20 @@ class Session {
       this.bgPop);
     // Thumbnails need layout to fit: render them once the overlay is in the document.
     requestAnimationFrame(() => { if (this.alive) this.renderThumbs(); });
+  }
+
+  buildThumbs() {
+    clear(this.strip);
+    this.thumbs = this.slides.map((s, i) => {
+      const st = h('div', { class: 'stage pr-thumb-stage' });
+      const b = h('button', {
+        class: `pr-thumb${this.group[i][0] === i && i > 0 ? ' pr-thumb-item' : ''}`,
+        type: 'button', role: 'listitem', 'aria-label': t('prSlideOf', { n: i + 1, m: this.slides.length }),
+        onclick: () => this.go(i, { user: true }),
+      }, st, h('span', { class: 'pr-thumb-no' }, String(i + 1)));
+      this.strip.append(b);
+      return { b, st };
+    });
   }
 
   renderThumbs() {
@@ -371,6 +390,62 @@ class Session {
     this.bgBtn.setAttribute('aria-expanded', String(open));
   }
 
+  /**
+   * L: add lyrics to the running presentation. On this screen the slides go black while the
+   * words are typed (the dialog would otherwise sit over them in front of everyone).
+   */
+  addLyrics() {
+    if (!this.alive || this.lyricsOpen) return;
+    this.lyricsOpen = true;
+    const blackBefore = this.black;
+    if (this.where === 'screen') this.toggleBlack(true);
+    const say = (msg, opts) => { if (this.where === 'presenter') toast(msg, opts); };
+    addLyricsDialog({
+      style: this.style,
+      keepLabel: this.onKeepLyrics ? t('prLyricsKeep') : null,
+      onAdd: async ({ title, text, where, show, keep }) => {
+        if (!this.alive) return true;
+        const cur = this.slides[this.index];
+        const afterItemId = where === 'end' || cur.kind === 'end' ? null : str(this.items[cur.itemIndex]?.id) || null;
+        const item = lyricsItem(title, text, `live-${++this.liveCount}`);
+        if (keep && this.onKeepLyrics) await this.onKeepLyrics({ title: item.title, text, afterItemId }); // fails → the dialog shows why and stays
+        const at = this.insertItem(item, where);
+        if (at < 0) throw new Error(t('prLyricsTooMany', { n: MAX_SLIDES }));
+        say(keep ? t('prLyricsKept', { title: item.title }) : t('prLyricsAdded', { title: item.title }));
+        if (show) this.go(at, { user: true });
+        return true;
+      },
+      onClose: () => {
+        this.lyricsOpen = false;
+        if (!this.alive) return;
+        if (this.where === 'screen' && !blackBefore) this.toggleBlack(false);
+        this.root.focus({ preventScroll: true });
+      },
+    });
+  }
+
+  /**
+   * Put an item's slides into the running deck, after the current item's slides ('after') or
+   * before the end slide ('end'); the current slide stays where it is. Returns the index of
+   * the item's first slide, or -1 if it has none or the deck would be too long.
+   */
+  insertItem(item, where = 'after') {
+    const flat = flattenDeck({ items: [item] });
+    if (!flat.length || this.slides.length - 1 + flat.length > MAX_SLIDES) return -1;
+    const itemIndex = this.items.length;
+    this.items.push(item);
+    for (const s of flat) s.itemIndex = itemIndex;
+    const end = this.slides.length - 1; // the end slide is always last
+    const at = where === 'end' || this.slides[this.index].kind === 'end' ? end : this.group[this.index][1] + 1;
+    this.slides.splice(at, 0, ...flat);
+    if (this.index >= at) this.index += flat.length;
+    this.computeGroups();
+    if (this.thumbs) { this.buildThumbs(); this.renderThumbs(); }
+    this.sendDeck();
+    this.render();
+    return at;
+  }
+
   /** B: black the audience's screen, or show the slides again. */
   toggleBlack(on = !this.black) {
     if (!this.alive || this.black === on) return;
@@ -382,11 +457,11 @@ class Session {
   // ---- events ----
   listen() {
     const onKey = (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || typing(e)) return;
       if (this.handleKey(e.key)) { e.preventDefault(); e.stopPropagation(); }
     };
     // Space on a focused button would also click it on keyup: swallow that.
-    const onKeyUp = (e) => { if (e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); e.stopPropagation(); } };
+    const onKeyUp = (e) => { if (!typing(e) && (e.key === ' ' || e.key === 'Spacebar')) { e.preventDefault(); e.stopPropagation(); } };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('keyup', onKeyUp, true);
     this.cleanups.push(() => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('keyup', onKeyUp, true); });
@@ -463,6 +538,7 @@ class Session {
     else if (key === 'Escape') this.end();
     else if (PAUSE_KEYS.has(key) && this.audio) this.togglePlay();
     else if (BLACK_KEYS.has(key)) this.toggleBlack();
+    else if (LYRICS_KEYS.has(key)) this.addLyrics();
     else return false;
     return true;
   }
@@ -517,7 +593,7 @@ class Session {
     if (!this.hint) return;
     const parts = [`${this.index + 1} / ${this.slides.length}`];
     if (this.mode === 'auto') parts.push(t('prAutoBadge'), t('prPauseHint'));
-    parts.push(this.black ? t('prBlackScreenOn') : t('prBlackHint'), t('prEscToExit'));
+    parts.push(this.black ? t('prBlackScreenOn') : t('prBlackHint'), t('prLyricsHint'), t('prEscToExit'));
     this.hint.textContent = parts.join(' · ');
     this.root.classList.add('show-ui');
     clearTimeout(this.hintTimer);

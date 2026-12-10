@@ -12,6 +12,7 @@ import { parseReference, referenceName } from './bible-ref.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { openPresentDialog } from './present/present.js';
 import { bgPicker, bgPreview, bgName } from './present/bg-picker.js';
+import { addLyricsDialog, lyricsItem } from './present/add-lyrics.js';
 import { forgetSyncTargets } from './tapsync.js';
 import { getScript, scriptSwitch, creditLine } from './hymnbook.js';
 import { romanize, hasDevanagari, SCRIPTS } from './translit.js';
@@ -278,8 +279,31 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     if (!setlist.items.length) { toast(t('chNothingToPresent')); return; }
     const deck = await api.get(orgUrl(org.id, `/setlists/${enc(setlist.id)}/slides`));
     // A background picked in the Present dialog, or changed live, is saved with the setlist (quietly: a toast would show on the projector).
-    openPresentDialog({ title: deck.setlist.name, items: deck.items, style: deck.style }, { onStyle: can('setlist.edit') ? (style) => saveStyle(style, { quiet: true }) : null });
+    openPresentDialog({ title: deck.setlist.name, items: deck.items, style: deck.style }, { onStyle: can('setlist.edit') ? (style) => saveStyle(style, { quiet: true }) : null, onKeepLyrics: keepLyrics });
   }));
+
+  // Lyrics added during a presentation, kept: one of the church's songs, put in this setlist
+  // after the item that was showing (or at the end). Only for those who may edit both.
+  const keepLyrics = can('song.edit') && can('setlist.edit') ? async ({ title, text, afterItemId }) => {
+    try {
+      const song = await api.post(orgUrl(org.id, '/songs'), { title, text, language: hasDevanagari(text) ? 'ne' : org.default_language });
+      const items = [...setlist.items];
+      const i = afterItemId ? items.findIndex((x) => x.id === afterItemId) : -1;
+      items.splice(i >= 0 ? i + 1 : items.length, 0, { kind: 'song', song_id: song.id });
+      await save(items);
+    } catch (err) { throw new Error(errorText(err)); }
+  } : null;
+  // Words that aren't in any song yet, straight onto the screen: paste, then the Present dialog.
+  const lyricsBtn = can('projection.run') ? h('button', { type: 'button', class: 'btn btn-ghost ch-present-lyrics', onclick: () => addLyricsDialog({
+    heading: t('prPresentLyricsTitle'), place: false, style: setlist.style, submitLabel: t('prPresentLyricsNext'),
+    keepLabel: keepLyrics ? t('prLyricsKeep') : null,
+    onAdd: async ({ title, text, keep }) => {
+      const item = lyricsItem(title, text, 'lyrics');
+      if (keep) await keepLyrics({ title: item.title, text, afterItemId: null });
+      setTimeout(() => openPresentDialog({ title: item.title, items: [item], style: setlist.style }, { onKeepLyrics: keepLyrics }), 0);
+      return true;
+    },
+  }) }, icon('plus'), t('prPresentLyrics')) : null;
 
   // The slides' background, saved with the setlist. Changes come quickly from a picker, so the save waits for a pause.
   let styleTimer = 0;
@@ -317,7 +341,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
       h('h1', { class: 'ch-name' }, org.name),
       h('div', { class: 'ch-date' }, sundayEl, nameEl, h('span', { class: 'ch-dot' }, '·'), dateEl),
       summary),
-    presentBtn);
+    h('div', { class: 'ch-head-btns' }, lyricsBtn, presentBtn));
 
   const list = h('ol', { class: 'ch-list' });
   const strip = h('div', { class: 'ch-strip' });
