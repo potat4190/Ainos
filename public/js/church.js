@@ -60,18 +60,22 @@ export async function onStart(app) {
  * Pick a song (global hymns + this church's songs), or a hymn from a hymnbook
  * by number or title with the script its words show in on the slides (spec 5.8).
  * onPick({ id, title, script }): script is null for a song picked from the list.
+ * onCancel(): the dialog closed without a pick.
  */
-async function pickSong(org, onPick) {
+async function pickSong(org, onPick, { onCancel = null } = {}) {
   const [songs, hymnals] = await Promise.all([
     api.get(orgUrl(org.id, '/songs')),
     api.get(orgUrl(org.id, '/hymnals')).catch(() => []),
   ]);
   let dlg;
-  const pick = (s) => { dlg.close(); onPick(s); };
+  let picked = false;
+  const pick = (s) => { picked = true; dlg.close(); onPick(s); };
+  const watch = () => { if (onCancel) dlg.addEventListener('close', () => { if (!picked) onCancel(); }); };
   const songsPane = songList(songs, (s) => pick({ id: s.id, title: s.title, script: null }));
   const intro = h('p', { class: 'muted small ch-modal-intro' }, t('chPickSongSub'));
   if (!hymnals.length) {
     dlg = openDialog({ title: t('chAddSong'), body: [intro, songsPane.el] });
+    watch();
     songsPane.focus();
     return;
   }
@@ -104,6 +108,7 @@ async function pickSong(org, onPick) {
   });
   songsPane.el.prepend(intro);
   dlg = openDialog({ title: t('chAddSong'), body: [tablist, bookPane.el, songsPane.el] });
+  watch();
   show('hymnbook');
 }
 
@@ -280,7 +285,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     if (!setlist.items.length) { toast(t('chNothingToPresent')); return; }
     const deck = await api.get(orgUrl(org.id, `/setlists/${enc(setlist.id)}/slides`));
     // A background picked in the Present dialog, or changed live, is saved with the setlist (quietly: a toast would show on the projector).
-    openPresentDialog({ title: deck.setlist.name, items: deck.items, style: deck.style }, { onStyle: can('setlist.edit') ? (style) => saveStyle(style, { quiet: true }) : null, onKeepLyrics: keepLyrics });
+    openPresentDialog({ title: deck.setlist.name, items: deck.items, style: deck.style }, { onStyle: can('setlist.edit') ? (style) => saveStyle(style, { quiet: true }) : null, onKeepLyrics: keepLyrics, onPickSong: pickSongLive });
   }));
 
   // Lyrics added during a presentation, kept: one of the church's songs, put in this setlist
@@ -318,6 +323,13 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
       if (liveId && memo.itemId) idNow.set(liveId, memo.itemId);
     } catch (err) { throw new Error(errorText(err)); }
   } : null;
+  // "Add song" while presenting: the same picker (hymn numbers too), that song's slides for this church.
+  const pickSongLive = () => new Promise((resolve, reject) => {
+    pickSong(org, (s) => {
+      api.get(orgUrl(org.id, `/songs/${enc(s.id)}/slides${s.script ? `?script=${enc(s.script)}` : ''}`))
+        .then(({ item }) => resolve(item), (err) => reject(new Error(errorText(err))));
+    }, { onCancel: () => resolve(null) }).catch((err) => reject(new Error(errorText(err))));
+  });
   // Words that aren't in any song yet, straight onto the screen: paste, then the Present dialog.
   const presentLyrics = () => {
     const memo = {}; // this dialog's (see keepLyrics)
@@ -327,7 +339,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
       onAdd: async ({ title, text, keep }) => {
         const item = lyricsItem(title, text, `lyrics-${Date.now().toString(36)}`);
         if (keep) await keepLyrics({ title: item.title, text, liveId: item.id, memo });
-        setTimeout(() => openPresentDialog({ title: item.title, items: [item], style: setlist.style }, { onKeepLyrics: keepLyrics }), 0);
+        setTimeout(() => openPresentDialog({ title: item.title, items: [item], style: setlist.style }, { onKeepLyrics: keepLyrics, onPickSong: pickSongLive }), 0);
         return true;
       },
     });

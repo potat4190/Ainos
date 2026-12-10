@@ -58,6 +58,11 @@ export default {
     prBlackScreen: 'Black screen',
     prBlackScreenOn: 'Screen is black: press B to show the slides',
     prBlackHint: 'B for a black screen',
+    // A song or hymn added while presenting (Session.addSong)
+    prAddSong: 'Add song',
+    prSongHint: 'S to add a song or hymn (by number too)',
+    prSongAdded: '“{title}” added after this item',
+    prKeySong: 'Add a song or hymn, by name or number',
     // The keys panel (?)
     prKeysTitle: 'Keyboard keys',
     prKeysHint: '? for all keys',

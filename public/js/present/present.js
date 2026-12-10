@@ -20,6 +20,7 @@ const PREV_KEYS = new Set(['ArrowLeft', 'ArrowUp', 'PageUp']);
 const PAUSE_KEYS = new Set(['p', 'P', 'k', 'K', 'MediaPlayPause']);
 const BLACK_KEYS = new Set(['b', 'B', '.']); // most clickers' "black screen" button sends B or .
 const LYRICS_KEYS = new Set(['l', 'L']);
+const SONG_KEYS = new Set(['s', 'S']);
 const COUNTDOWN_KEYS = new Set(['c', 'C']);
 const HELP_KEYS = new Set(['?']);
 // The keys, as the "?" panel lists them: [key caps, what they do]; auto: automatic mode only.
@@ -30,6 +31,7 @@ const KEY_ROWS = [
   [['B', '.'], 'prKeyBlack'],
   [['C'], 'prKeyCountdown'],
   [['L'], 'prKeyLyrics'],
+  [['S'], 'prKeySong', 'song'],
   [['P', 'K'], 'prKeyPause', 'auto'],
   [['?'], 'prKeyHelp'],
   [['Esc'], 'prKeyEsc'],
@@ -102,9 +104,10 @@ export function flattenDeck(deck) {
  * style: the setlist's background (else this device's last one); onStyle(style) runs when
  * Start is pressed with a different one (a setlist saves it). onKeepLyrics({ title, text,
  * afterItemIds, liveId, memo }): lyrics added during the presentation may also be kept (the
- * church's songs and the setlist); null when the user may not.
+ * church's songs and the setlist); null when the user may not. onPickSong(): a song or hymn
+ * picked (by number too) as a deck item, or null; offered as "Add song" while presenting.
  */
-export function openPresentDialog(deck, { onStyle = null, onKeepLyrics = null } = {}) {
+export function openPresentDialog(deck, { onStyle = null, onKeepLyrics = null, onPickSong = null } = {}) {
   if (active) active.end();
   const slides = flattenDeck(deck);
   if (!slides.length) { toast(t('prEmpty')); return; }
@@ -191,7 +194,7 @@ export function openPresentDialog(deck, { onStyle = null, onKeepLyrics = null } 
       // Must run inside the click (user gesture).
       const fs = document.documentElement.requestFullscreen?.({ navigationUI: 'hide' });
       dlg.close();
-      active = new Session(deck, slides, { where: 'screen', mode: choice.mode, sessionId, style, onStyle, onKeepLyrics });
+      active = new Session(deck, slides, { where: 'screen', mode: choice.mode, sessionId, style, onStyle, onKeepLyrics, onPickSong });
       active.unlockAudio();
       fs?.catch?.(() => {});
     } else {
@@ -203,7 +206,7 @@ export function openPresentDialog(deck, { onStyle = null, onKeepLyrics = null } 
         return;
       }
       dlg.close();
-      const session = new Session(deck, slides, { where: 'presenter', mode: choice.mode, win, sessionId, style, onStyle, onKeepLyrics });
+      const session = new Session(deck, slides, { where: 'presenter', mode: choice.mode, win, sessionId, style, onStyle, onKeepLyrics, onPickSong });
       active = session;
       session.unlockAudio();
       placeWindow(win).then((placed) => session.setPlaced(placed));
@@ -237,10 +240,11 @@ async function placeWindow(win) {
 }
 
 class Session {
-  constructor(deck, slides, { where, mode, win = null, sessionId, style = DEFAULT_STYLE, onStyle = null, onKeepLyrics = null }) {
+  constructor(deck, slides, { where, mode, win = null, sessionId, style = DEFAULT_STYLE, onStyle = null, onKeepLyrics = null, onPickSong = null }) {
     this.deckTitle = str(deck.title);
     this.items = [...deck.items]; // lyrics added live are appended (slides can sit anywhere)
     this.onKeepLyrics = onKeepLyrics;
+    this.onPickSong = onPickSong;
     this.liveCount = 0;
     this.lyricsOpen = false;
     this.slides = [...slides, { id: 'end', itemIndex: -1, kind: 'end', title: t('prEndOfPresentation'), lines: [] }];
@@ -340,6 +344,7 @@ class Session {
     this.blackBadge = h('span', { class: 'pr-badge pr-black-badge', hidden: true }, t('prBlackScreen'));
     this.blackBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', 'aria-pressed': 'false', title: t('prBlackHint'), onclick: () => this.toggleBlack() }, t('prBlackScreen'));
     const lyricsBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', title: t('prLyricsHint'), onclick: () => this.addLyrics() }, icon('plus'), t('prAddLyrics'));
+    const songBtn = this.onPickSong ? h('button', { class: 'btn btn-ghost btn-sm', type: 'button', title: t('prSongHint'), onclick: () => this.addSong() }, icon('plus'), t('prAddSong')) : null;
     // The background, changed live from a pop-over.
     this.bgPop = h('div', { class: 'pr-bg-pop', hidden: true, role: 'dialog', 'aria-label': t('prBackground') },
       bgPicker(this.style, (style) => this.setStyle(style)).el);
@@ -364,7 +369,7 @@ class Session {
         h('span', { class: `pr-badge${this.mode === 'auto' ? ' pr-badge-auto' : ''}` }, this.mode === 'auto' ? t('prAutoBadge') : t('prManualBadge')),
         this.audStatus, this.reopenBtn, this.blackBadge,
         h('span', { class: 'pr-spacer' }),
-        lyricsBtn, this.cdBtn, this.bgBtn, this.blackBtn, this.helpBtn,
+        songBtn, lyricsBtn, this.cdBtn, this.bgBtn, this.blackBtn, this.helpBtn,
         h('span', { class: 'pr-time' }, icon('clock'), this.clock),
         h('span', { class: 'pr-time' }, h('span', { class: 'pr-dim' }, `${t('prElapsed')} `), this.elapsed),
         h('button', { class: 'btn btn-sm pr-end-btn', type: 'button', onclick: () => this.end() }, icon('close'), t('prEnd'))),
@@ -429,7 +434,7 @@ class Session {
   /** ?: the keys a presentation answers to, in a panel over it (Esc or ? again closes it). */
   showKeys(open = !this.keysEl || this.keysEl.hidden) {
     if (!this.keysEl) {
-      const rows = KEY_ROWS.filter(([, , only]) => !only || this.mode === only);
+      const rows = KEY_ROWS.filter(([, , only]) => !only || this.mode === only || (only === 'song' && this.onPickSong));
       this.keysEl = h('div', { class: 'pr-keys', role: 'dialog', 'aria-label': t('prKeysTitle'), hidden: true, onclick: (e) => e.stopPropagation() },
         h('div', { class: 'pr-keys-head' }, h('h2', {}, t('prKeysTitle')),
           h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => this.showKeys(false) }, t('prKeysClose'))),
@@ -495,17 +500,40 @@ class Session {
         if (show) this.go(at, { user: true });
         return true;
       },
-      onClose: () => {
-        this.lyricsOpen = false;
-        if (!this.alive) return;
-        if (this.where === 'screen' && !blackBefore) this.toggleBlack(false);
-        if (this.fsLost) { // back to full screen; closing with a button click allows it, Esc doesn't (the show then stays in the window)
-          this.fsLost = false;
-          document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })?.catch(() => {});
-        }
-        this.root.focus({ preventScroll: true });
-      },
+      onClose: () => this.dialogClosed(blackBefore),
     });
+  }
+
+  /** After a dialog over the show (lyrics, a song): the slides back, full screen again, focus back. */
+  dialogClosed(blackBefore) {
+    this.lyricsOpen = false;
+    if (!this.alive) return;
+    if (this.where === 'screen' && !blackBefore) this.toggleBlack(false);
+    if (this.fsLost) { // back to full screen; closing with a button click allows it, Esc doesn't (the show then stays in the window)
+      this.fsLost = false;
+      document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })?.catch(() => {});
+    }
+    this.root.focus({ preventScroll: true });
+  }
+
+  /**
+   * S: a song or hymn (by number too) from the church's songs and hymnbooks, put after the
+   * current item and shown. In this presentation only; the setlist doesn't change.
+   */
+  addSong() {
+    if (!this.alive || this.lyricsOpen || !this.onPickSong) return;
+    this.lyricsOpen = true; // a dialog over the show, as with lyrics (Esc leaving full screen doesn't end it)
+    const blackBefore = this.black;
+    if (this.where === 'screen') this.toggleBlack(true);
+    Promise.resolve().then(() => this.onPickSong()).then((picked) => {
+      if (!picked || !this.alive) return;
+      const item = { ...picked, id: `live-${this.sessionId.slice(0, 8)}-${++this.liveCount}`, source: null, hasTimings: false };
+      if (!this.fits(item)) { toast(t('prLyricsTooMany', { n: MAX_SLIDES }), { error: true }); return; }
+      const at = this.insertItem(item, 'after');
+      if (this.where === 'presenter') toast(t('prSongAdded', { title: str(item.title) }));
+      this.go(at, { user: true });
+    }).catch((err) => toast(err?.message || String(err), { error: true }))
+      .finally(() => this.dialogClosed(blackBefore));
   }
 
   /** The ids of the items from slide i's item backwards, nearest first, each once. */
@@ -645,6 +673,7 @@ class Session {
     else if (PAUSE_KEYS.has(key) && this.audio) this.togglePlay();
     else if (BLACK_KEYS.has(key)) this.toggleBlack();
     else if (LYRICS_KEYS.has(key)) this.addLyrics();
+    else if (SONG_KEYS.has(key) && this.onPickSong) this.addSong();
     else if (COUNTDOWN_KEYS.has(key)) { if (this.countdown) this.stopCountdown(); else this.startCountdown(COUNTDOWN_KEY_MINUTES); }
     else return false;
     return true;
