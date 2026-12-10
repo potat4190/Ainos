@@ -21,6 +21,19 @@ const PAUSE_KEYS = new Set(['p', 'P', 'k', 'K', 'MediaPlayPause']);
 const BLACK_KEYS = new Set(['b', 'B', '.']); // most clickers' "black screen" button sends B or .
 const LYRICS_KEYS = new Set(['l', 'L']);
 const COUNTDOWN_KEYS = new Set(['c', 'C']);
+const HELP_KEYS = new Set(['?']);
+// The keys, as the "?" panel lists them: [key caps, what they do]; auto: automatic mode only.
+const KEY_ROWS = [
+  [['→', '↓', 'Space', 'PgDn'], 'prKeyNext'],
+  [['←', '↑', 'PgUp'], 'prKeyPrev'],
+  [['Home', 'End'], 'prKeyEnds'],
+  [['B', '.'], 'prKeyBlack'],
+  [['C'], 'prKeyCountdown'],
+  [['L'], 'prKeyLyrics'],
+  [['P', 'K'], 'prKeyPause', 'auto'],
+  [['?'], 'prKeyHelp'],
+  [['Esc'], 'prKeyEsc'],
+];
 const COUNTDOWN_HOLD_MS = 2000; // 0:00 stays this long, then the slides come back
 /** A key aimed at a field or a dialog (adding lyrics, the background pop-over's own controls) is not a slide change. */
 const typing = (e) => !!e.target?.closest?.('input, textarea, select, [contenteditable="true"], dialog');
@@ -331,6 +344,7 @@ class Session {
     this.bgPop = h('div', { class: 'pr-bg-pop', hidden: true, role: 'dialog', 'aria-label': t('prBackground') },
       bgPicker(this.style, (style) => this.setStyle(style)).el);
     this.bgBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', 'aria-expanded': 'false', onclick: () => this.showBgPop(this.bgPop.hidden) }, t('prBackground'));
+    this.helpBtn = h('button', { class: 'btn btn-ghost btn-sm pr-help-btn', type: 'button', 'aria-expanded': 'false', 'aria-label': t('prKeysTitle'), title: t('prKeysTitle'), onclick: () => this.showKeys() }, '?');
     // A countdown before the service, from a pop-over too.
     this.cdStop = h('button', { class: 'btn btn-sm pr-end-btn', type: 'button', hidden: true, onclick: () => { this.stopCountdown(); this.showCdPop(false); } }, t('prCountdownStop'));
     this.cdPop = h('div', { class: 'pr-bg-pop pr-cd-pop', hidden: true, role: 'dialog', 'aria-label': t('prCountdown') },
@@ -350,7 +364,7 @@ class Session {
         h('span', { class: `pr-badge${this.mode === 'auto' ? ' pr-badge-auto' : ''}` }, this.mode === 'auto' ? t('prAutoBadge') : t('prManualBadge')),
         this.audStatus, this.reopenBtn, this.blackBadge,
         h('span', { class: 'pr-spacer' }),
-        lyricsBtn, this.cdBtn, this.bgBtn, this.blackBtn,
+        lyricsBtn, this.cdBtn, this.bgBtn, this.blackBtn, this.helpBtn,
         h('span', { class: 'pr-time' }, icon('clock'), this.clock),
         h('span', { class: 'pr-time' }, h('span', { class: 'pr-dim' }, `${t('prElapsed')} `), this.elapsed),
         h('button', { class: 'btn btn-sm pr-end-btn', type: 'button', onclick: () => this.end() }, icon('close'), t('prEnd'))),
@@ -410,6 +424,24 @@ class Session {
     this.cdPop.hidden = !open;
     this.cdBtn.setAttribute('aria-expanded', String(open));
     if (open) this.showBgPop(false);
+  }
+
+  /** ?: the keys a presentation answers to, in a panel over it (Esc or ? again closes it). */
+  showKeys(open = !this.keysEl || this.keysEl.hidden) {
+    if (!this.keysEl) {
+      const rows = KEY_ROWS.filter(([, , only]) => !only || this.mode === only);
+      this.keysEl = h('div', { class: 'pr-keys', role: 'dialog', 'aria-label': t('prKeysTitle'), hidden: true, onclick: (e) => e.stopPropagation() },
+        h('div', { class: 'pr-keys-head' }, h('h2', {}, t('prKeysTitle')),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => this.showKeys(false) }, t('prKeysClose'))),
+        h('dl', { class: 'pr-keys-list' }, rows.flatMap(([caps, key]) => [
+          h('dt', {}, caps.map((c) => h('kbd', {}, c))),
+          h('dd', {}, t(key)),
+        ])),
+        h('p', { class: 'pr-keys-note' }, t('prKeysNote')));
+      this.root.append(this.keysEl);
+    }
+    this.keysEl.hidden = !open;
+    this.helpBtn?.setAttribute('aria-expanded', String(open));
   }
 
   /** C, or the presenter's Countdown: "Service begins in 4:59" over the background, on both screens. */
@@ -605,6 +637,8 @@ class Session {
     else if (PREV_KEYS.has(key)) this.prev();
     else if (key === 'Home') this.go(0, { user: true });
     else if (key === 'End') this.go(this.slides.length - 1, { user: true });
+    else if (key === 'Escape' && this.keysEl && !this.keysEl.hidden) this.showKeys(false);
+    else if (HELP_KEYS.has(key)) this.showKeys();
     else if (key === 'Escape' && this.bgPop && !this.bgPop.hidden) this.showBgPop(false);
     else if (key === 'Escape' && this.cdPop && !this.cdPop.hidden) this.showCdPop(false);
     else if (key === 'Escape') this.end();
@@ -670,7 +704,9 @@ class Session {
     if (!this.hint) return;
     const parts = [`${this.index + 1} / ${this.slides.length}`];
     if (this.mode === 'auto') parts.push(t('prAutoBadge'), t('prPauseHint'));
-    parts.push(this.black ? t('prBlackScreenOn') : t('prBlackHint'), t('prLyricsHint'), this.countdown ? t('prCountdownStopHint') : t('prCountdownHint'), t('prEscToExit'));
+    parts.push(this.black ? t('prBlackScreenOn') : t('prBlackHint'));
+    if (this.countdown) parts.push(t('prCountdownStopHint'));
+    parts.push(t('prKeysHint'), t('prEscToExit'));
     this.hint.textContent = parts.join(' · ');
     this.root.classList.add('show-ui');
     clearTimeout(this.hintTimer);

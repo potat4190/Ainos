@@ -9,7 +9,7 @@ import { renderSlide } from './stage.js';
 import { cleanStyle, DEFAULT_STYLE } from '../backgrounds.js';
 import { cleanCountdown } from './countdown.js';
 
-const NAV_KEYS = new Set(['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Spacebar', 'ArrowLeft', 'ArrowUp', 'PageUp', 'Home', 'End', 'p', 'P', 'k', 'K', 'MediaPlayPause', 'b', 'B', '.', 'c', 'C']);
+const NAV_KEYS = new Set(['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Spacebar', 'ArrowLeft', 'ArrowUp', 'PageUp', 'Home', 'End', 'p', 'P', 'k', 'K', 'MediaPlayPause', 'b', 'B', '.', 'c', 'C', '?']);
 const KINDS = new Set(['title', 'song', 'scripture', 'text', 'blank', 'end']);
 const MAX_SLIDES = 2001;
 
