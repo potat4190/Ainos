@@ -354,13 +354,14 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     renderStrip();
     showStyle();
     clearTimeout(styleTimer);
-    styleTimer = setTimeout(async () => {
+    const mine = setTimeout(async () => {
       try {
         await api.patch(orgUrl(org.id, `/setlists/${enc(setlist.id)}`), { style });
         if (!quiet) toast(t('prBgSaved'));
       } catch (err) { toast(errorText(err), { error: true }); }
-      styleTimer = 0;
+      if (styleTimer === mine) styleTimer = 0; // a newer choice made during the save is still on its way
     }, 700);
+    styleTimer = mine;
   };
   const styleSwatch = h('span', { class: 'ch-bg-swatch' });
   const styleName = h('span', { class: 'ch-bg-name' });
@@ -535,13 +536,16 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
       area.select();
     }
   };
+  let printDone = null;
   const printOrder = () => {
     document.querySelector('body > .ch-print')?.remove();
+    if (printDone) window.removeEventListener('afterprint', printDone); // a print the browser never reported back
     const sheet = h('section', { class: 'ch-print' },
       h('h1', {}, setlist.name),
       h('p', { class: 'ch-print-sub' }, [org.name, fmtDate(setlist.service_date)].filter(Boolean).join(' · ')),
       h('ol', {}, orderRows(setlist).map((r) => h('li', {}, h('span', { class: 'ch-print-title' }, r.title), r.detail ? h('span', { class: 'ch-print-detail' }, r.detail) : null))));
-    const done = () => { sheet.remove(); document.body.classList.remove('ch-printing'); };
+    const done = () => { sheet.remove(); document.body.classList.remove('ch-printing'); printDone = null; };
+    printDone = done;
     window.addEventListener('afterprint', done, { once: true });
     document.body.append(sheet);
     document.body.classList.add('ch-printing');

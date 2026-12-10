@@ -701,10 +701,12 @@ class Session {
   go(i, { user = false, fromAudio = false } = {}) {
     if (!this.alive) return;
     this.index = Math.max(0, Math.min(this.slides.length - 1, i));
-    if (this.black && user) { this.black = false; this.post({ type: 'black', on: false }); }
-    if (this.countdown && user) this.stopCountdown({ quiet: true });
-    this.render();
+    // The new slide first: the audience then never shows the old one between the black
+    // screen (or countdown) ending and the move.
     this.post({ type: 'go', index: this.index });
+    if (this.countdown && user) this.stopCountdown({ quiet: true }); // under a black screen, if any: nothing shows between
+    if (this.black && user) { this.black = false; this.post({ type: 'black', on: false }); }
+    this.render();
     if (this.audio && !fromAudio) this.syncAudio(user);
     this.updateAuto();
   }

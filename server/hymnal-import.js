@@ -178,7 +178,10 @@ export function checkHymnal(data, { orgId = null } = {}) {
  * admin mode lifts that.
  * publish: a hymnal that is already there but hidden (never made public, or
  * hidden again, e.g. a takedown) takes the file's permission note only with
- * this (the CLI's --permission); otherwise it stays hidden (heldHidden).
+ * this (the CLI's --permission); otherwise it stays hidden (heldHidden), and
+ * its hymns pending permission stay pending whatever the file says: the
+ * file's clearances come with its note, and making the hymnal public in admin
+ * mode (publishHymnal) is where they're cleared.
  * → { id, name, hymns, added, updated, removed, pending, keptRestricted, wasPublic, isPublic, heldHidden }
  */
 export async function importHymnal(store, data, { orgId = null, now = Date.now(), keepStatus = false, publish = false } = {}) {
@@ -192,6 +195,7 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
   let keptRestricted = 0;
   let wasPublic = false;
   let heldHidden = false;
+  let isPublic = false;
   await store.tx(async (t) => {
     const existing = await t.get('SELECT id, org_id, permission_note FROM hymnals WHERE id = ?', [hymnal.id]);
     if (existing && existing.org_id !== orgId) throw new HymnalFileError([`Hymnal ${hymnal.id} belongs to ${existing.org_id ? 'a church' : 'every church'}; import it the same way, or give the file another id`]);
@@ -237,8 +241,11 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
       const artist = h.author || h.credits.lyricist || '';
       const credits = ATTRIBUTION_FIELDS.map((c) => h.credits[c]);
       if (have.has(songId)) {
-        const stays = keepStatus || (have.get(songId) === 'restricted' && h.credits.copyright_status !== 'restricted');
-        if (stays && !keepStatus) keptRestricted++;
+        const was = have.get(songId);
+        const stays = keepStatus
+          || (was === 'restricted' && h.credits.copyright_status !== 'restricted')
+          || (heldHidden && was === PENDING);
+        if (!keepStatus && was === 'restricted' && h.credits.copyright_status !== 'restricted') keptRestricted++;
         const fields = stays ? ATTRIBUTION_FIELDS.filter((c) => c !== 'copyright_status') : ATTRIBUTION_FIELDS;
         await t.run(`UPDATE songs SET title = ?, artist = ?, language = ?, org_id = ?, updated_at = ?, ${fields.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`,
           [h.title, artist, hymnal.language, orgId, now, ...fields.map((c) => h.credits[c]), songId]);
@@ -264,10 +271,12 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
     }
     pending = Number((await t.get(`SELECT count(*) AS n FROM hymnal_entries e JOIN songs s ON s.id = e.song_id
       WHERE e.hymnal_id = ? AND s.copyright_status = ?`, [hymnal.id, PENDING])).n);
+    isPublic = heldHidden ? false : keepStatus && !hymnal.permission ? wasPublic : !!hymnal.permission;
+    // permission: the file's note was applied; is_public: the hymnal is public after this import
+    // (a kept note included), so a hidden book made public again by an import shows as such.
     await audit(t, { orgId, action: 'hymnal.import', targetType: 'hymnal', targetId: hymnal.id,
-      details: { name: hymnal.name, license: hymnal.license, permission: !!hymnal.permission && !heldHidden, held_hidden: heldHidden, was_public: wasPublic, hymns: hymns.length, added, updated, removed, pending, kept_restricted: keptRestricted, keep_status: keepStatus }, now });
+      details: { name: hymnal.name, license: hymnal.license, permission: !!hymnal.permission && !heldHidden, held_hidden: heldHidden, was_public: wasPublic, is_public: isPublic, hymns: hymns.length, added, updated, removed, pending, kept_restricted: keptRestricted, keep_status: keepStatus }, now });
   });
-  const isPublic = heldHidden ? false : keepStatus && !hymnal.permission ? wasPublic : !!hymnal.permission;
   return { id: hymnal.id, name: hymnal.name, hymns: hymns.length, added, updated, removed, pending, keptRestricted, wasPublic, isPublic, heldHidden };
 }
 

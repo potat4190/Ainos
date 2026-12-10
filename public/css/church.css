@@ -267,7 +267,7 @@ a.ch-row-title { color: inherit; }
 
 /* ---- the order of service, copied or printed (order-text.js) ---- */
 .ch-card-btns { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
-.ch-order-text { width: 100%; font: 13.5px/1.5 inherit; background: var(--panel-3); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; resize: vertical; }
+.ch-order-text { width: 100%; font-family: inherit; font-size: 13.5px; line-height: 1.5; background: var(--panel-3); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; resize: vertical; }
 .ch-print { display: none; }
 @media print {
   body.ch-printing > :not(.ch-print) { display: none !important; }

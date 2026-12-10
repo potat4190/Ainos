@@ -481,6 +481,8 @@ test('making a hymnbook public: admin mode only, a catalog hymnbook, a permissio
   await store.run("UPDATE songs SET copyright_status = 'restricted' WHERE id = ?", [P[2]]);
   const pub = await importHymnal(store, noted(), { now: 7, publish: true });
   assert.deepEqual([pub.heldHidden, pub.isPublic, pub.keptRestricted], [false, true, 1]);
+  const made = JSON.parse((await store.get("SELECT details FROM audit_log WHERE action = 'hymnal.import' AND target_id = 'test-pending' ORDER BY created_at DESC LIMIT 1")).details);
+  assert.deepEqual([made.was_public, made.is_public, made.permission], [false, true, true], 'the log says the import made it public');
   assert.equal((await store.get('SELECT copyright_status FROM songs WHERE id = ?', [P[2]])).copyright_status, 'restricted');
   assert.deepEqual((await statuses()).sort(), ['committee_attributed', 'committee_attributed', 'restricted']);
   assert.equal((await listener.get('/api/hymnals/test-pending/hymns/1')).status, 200, 'published on purpose');
@@ -493,6 +495,14 @@ test('making a hymnbook public: admin mode only, a catalog hymnbook, a permissio
   await store.run("UPDATE songs SET copyright_status = 'pending_permission' WHERE id = ?", [P[2]]);
   await importHymnal(store, pendingFile(), { now: 5 });
   assert.deepEqual(await statuses(), ['pending_permission', 'pending_permission', 'pending_permission']);
+  // A hidden book's held hymns stay held when a file with a note and cleared statuses comes
+  // in without publishing: its note isn't applied, so neither are its clearances.
+  const heldAgain = await importHymnal(store, noted(), { now: 9 });
+  assert.deepEqual([heldAgain.heldHidden, heldAgain.isPublic, heldAgain.pending], [true, false, 3]);
+  assert.deepEqual(await statuses(), ['pending_permission', 'pending_permission', 'pending_permission']);
+  const heldLog = JSON.parse((await store.get("SELECT details FROM audit_log WHERE action = 'hymnal.import' AND target_id = 'test-pending' ORDER BY created_at DESC LIMIT 1")).details);
+  assert.deepEqual([heldLog.held_hidden, heldLog.is_public, heldLog.pending], [true, false, 3]);
+  await importHymnal(store, pendingFile(), { now: 10 });
   await admin.del('/api/admin/verify');
 });
 
