@@ -5,6 +5,7 @@ import { h, icon, clear, safely } from './ui.js';
 import { api } from './api.js';
 import { t, UI_LOCALE, sectionName, SONG_LANGUAGES } from './i18n.js';
 import { parseLyrics } from './lyrics-parse.js';
+import { backgroundLayer } from './present/stage.js';
 
 // "Blessed Assurance", Fanny Crosby, 1873: public domain.
 const SAMPLE = `Verse 1
@@ -69,14 +70,15 @@ export function field(label, control) {
   return h('label', { class: 'ch-field' }, h('span', { class: 'ch-field-label' }, label), control);
 }
 
-/** A 16:9 slide thumbnail. */
-export function slideThumb(slide, n, { kind = 'song', caption = '' } = {}) {
+/** A 16:9 slide thumbnail; style: the setlist's background (public/js/backgrounds.js). */
+export function slideThumb(slide, n, { kind = 'song', caption = '', style = null } = {}) {
   const lines = slide.lines || [];
   const roman = Array.isArray(slide.roman) ? slide.roman : null; // Nepali words with Roman beneath (script "both")
   const chars = lines.join(' ').length + (roman ? roman.join(' ').length : 0);
   const size = chars < 70 ? 'fs-l' : chars < 150 ? 'fs-m' : 'fs-s';
+  const bg = style ? backgroundLayer(style, { thumb: true }) : null;
   return h('figure', { class: `ch-slide kind-${kind}` },
-    h('div', { class: `ch-screen ${size}` },
+    h('div', { class: `ch-screen ${size}${bg?.querySelector('img') ? ' on-photo' : ''}` }, bg,
       lines.length ? h('div', { class: 'st-lines' }, lines.map((l, i) => h('div', {}, l,
         roman?.[i] && roman[i] !== l ? h('span', { class: 'st-roman', lang: 'ne-Latn' }, roman[i]) : null))) : null,
       slide.attribution ? h('div', { class: 'st-sub' }, slide.attribution) : null),

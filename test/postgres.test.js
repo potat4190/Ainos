@@ -735,6 +735,25 @@ test('a generated file that lost a table’s rows does not wipe the lyrics', { s
   assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM song_sections'), before);
 });
 
+test('slide backgrounds on an existing database: setlists gain slide_style, and the app role saves one', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  await pg.db.exec('ALTER TABLE setlists DROP COLUMN slide_style');
+  await pg.db.exec(SCHEMA);
+  await pg.db.exec(SCHEMA);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_name = 'setlists' AND column_name = 'slide_style'"), 1);
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  await store.run("INSERT INTO orgs (id, name, default_language, created_by, created_at) VALUES ('bg-org', 'Background Chapel', 'en', 1, 1)");
+  await store.run("INSERT INTO setlists (id, org_id, name, service_date, slide_style, created_by, updated_at) VALUES ('bg-set', 'bg-org', 'Sunday', NULL, ?, NULL, 1)", ['{"bg":"candle","dim":"strong"}']);
+  assert.equal((await store.get("SELECT slide_style FROM setlists WHERE id = 'bg-set'")).slide_style, '{"bg":"candle","dim":"strong"}');
+  // A deploy leaves it alone.
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  assert.equal((await rows(pg, "SELECT slide_style FROM setlists WHERE id = 'bg-set'"))[0].slide_style, '{"bg":"candle","dim":"strong"}');
+});
+
 test('CI runs these tests instead of skipping them', { skip: !process.env.CI && 'not in CI' }, () => {
   assert.ok(PGlite, 'npm ci installs PGlite');
 });

@@ -1,12 +1,14 @@
 // The audience window (/present.html#<sessionId>): a black page that shows the slides the
 // presenter sends over BroadcastChannel('ainos-present-' + sessionId). Navigation keys here
 // are sent back to the presenter, so a clicker plugged into the projector machine still works.
-// Everything received is rendered as text through h() (no HTML).
+// Everything received is rendered as text through h() (no HTML); a background is only
+// ever one of the known ids in backgrounds.js (cleanStyle).
 import { h } from '../ui.js';
 import { t } from '../i18n.js';
 import { renderSlide } from './stage.js';
+import { cleanStyle, DEFAULT_STYLE } from '../backgrounds.js';
 
-const NAV_KEYS = new Set(['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Spacebar', 'ArrowLeft', 'ArrowUp', 'PageUp', 'Home', 'End', 'p', 'P', 'k', 'K', 'MediaPlayPause']);
+const NAV_KEYS = new Set(['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Spacebar', 'ArrowLeft', 'ArrowUp', 'PageUp', 'Home', 'End', 'p', 'P', 'k', 'K', 'MediaPlayPause', 'b', 'B', '.']);
 const KINDS = new Set(['title', 'song', 'scripture', 'text', 'blank', 'end']);
 const MAX_SLIDES = 2001;
 
@@ -26,6 +28,8 @@ let index = 0;
 let placed = false;
 let connected = false;
 let ended = false;
+let style = DEFAULT_STYLE;
+let black = false;
 
 const channel = sessionId && 'BroadcastChannel' in window ? new BroadcastChannel(`ainos-present-${sessionId}`) : null;
 const send = (msg) => { try { channel?.postMessage(msg); } catch { /* closed */ } };
@@ -39,7 +43,7 @@ const clean = (s) => {
 const clampIndex = (i) => Math.max(0, Math.min(slides.length - 1, Math.floor(Number(i)) || 0));
 
 function show() {
-  renderSlide(stage, slides[index] || null);
+  renderSlide(stage, black ? null : slides[index] || null, { style });
 }
 
 function updatePrompt() {
@@ -63,12 +67,20 @@ if (channel) {
       slides = m.slides.slice(0, MAX_SLIDES).map(clean);
       index = clampIndex(m.index);
       placed = !!m.placed;
+      style = cleanStyle(m.style);
+      black = m.black === true;
       connected = true;
       ended = false;
       show();
       updatePrompt();
     } else if (m.type === 'go' && connected) {
       index = clampIndex(m.index);
+      show();
+    } else if (m.type === 'style' && connected) {
+      style = cleanStyle(m.style);
+      show();
+    } else if (m.type === 'black' && connected) {
+      black = m.on === true;
       show();
     } else if (m.type === 'end') {
       endScreen();

@@ -10,10 +10,13 @@ import { t, sectionName } from '../i18n.js';
 import { api } from '../api.js';
 import { renderSlide } from './stage.js';
 import { mountYouTube, STATE as YT_STATE } from '../youtube.js';
+import { cleanStyle, background, DEFAULT_STYLE } from '../backgrounds.js';
+import { bgPicker, bgPreview, bgName, rememberedStyle, rememberStyle } from './bg-picker.js';
 
 const NEXT_KEYS = new Set(['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Spacebar']);
 const PREV_KEYS = new Set(['ArrowLeft', 'ArrowUp', 'PageUp']);
 const PAUSE_KEYS = new Set(['p', 'P', 'k', 'K', 'MediaPlayPause']);
+const BLACK_KEYS = new Set(['b', 'B', '.']); // most clickers' "black screen" button sends B or .
 const POPUP_FEATURES = 'popup,width=1024,height=576,left=80,top=80';
 const MAX_SLIDES = 2000;
 
@@ -74,8 +77,12 @@ export function flattenDeck(deck) {
   return out.slice(0, MAX_SLIDES);
 }
 
-/** Open the Present dialog for a deck: { title, items: [{ id, kind, title, slides, source, hasTimings }] }. */
-export function openPresentDialog(deck) {
+/**
+ * Open the Present dialog for a deck: { title, items: [{ id, kind, title, slides, source, hasTimings }], style? }.
+ * style: the setlist's background (else this device's last one); onStyle(style) runs when
+ * Start is pressed with a different one (a setlist saves it).
+ */
+export function openPresentDialog(deck, { onStyle = null } = {}) {
   if (active) active.end();
   const slides = flattenDeck(deck);
   if (!slides.length) { toast(t('prEmpty')); return; }
@@ -84,7 +91,8 @@ export function openPresentDialog(deck) {
   const untimed = songs.filter((i) => !isAutoItem(i));
   const canAuto = songs.some(isAutoItem);
 
-  const choice = { where: 'screen', mode: 'manual' };
+  const choice = { where: 'screen', mode: 'manual', style: cleanStyle(deck.style || rememberedStyle() || DEFAULT_STYLE) };
+  const startStyle = { ...choice.style };
   const cards = [];
   const card = (group, value, ic, title, sub, disabled = false) => {
     const el = h('button', { type: 'button', class: 'pr-card', disabled, onclick: () => { choice[group] = value; sync(); } },
@@ -109,6 +117,24 @@ export function openPresentDialog(deck) {
   autoNote.append(songList(t('prAutoFallback'), untimed));
   const error = h('p', { class: 'pr-error', role: 'alert', hidden: true });
 
+  // Background: the current one, and the picker behind "Change background".
+  const bgCurrent = h('span', { class: 'pr-bg-current' });
+  const bgLabel = h('span', { class: 'pr-bg-name' });
+  const showBg = () => {
+    clear(bgCurrent).append(bgPreview(choice.style));
+    bgLabel.textContent = bgName(choice.style.bg);
+    // Fetch the full-size photograph now, so the first slide doesn't wait for it.
+    const photo = background(choice.style.bg);
+    if (photo?.src) new Image().src = photo.src;
+  };
+  const picker = bgPicker(choice.style, (style) => { choice.style = style; showBg(); });
+  picker.el.hidden = true;
+  const bgBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'aria-expanded': 'false', onclick: () => {
+    picker.el.hidden = !picker.el.hidden;
+    bgBtn.setAttribute('aria-expanded', String(!picker.el.hidden));
+  } }, t('prBgChange'));
+  showBg();
+
   const titleId = `pr-dlg-title-${Math.random().toString(36).slice(2, 8)}`;
   const startBtn = h('button', { type: 'button', class: 'btn btn-primary btn-sm' }, icon('play'), t('prStart'));
   const cancelBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, t('cancel'));
@@ -124,6 +150,9 @@ export function openPresentDialog(deck) {
         card('mode', 'manual', 'next', t('prManual'), t('prManualSub')),
         card('mode', 'auto', 'play', t('prAuto'), canAuto ? t('prAutoSub') : t('prAutoUnavailable'), !canAuto)),
       autoNote,
+      h('h3', { class: 'pr-group-title' }, t('prBackground')),
+      h('div', { class: 'pr-bg-row' }, bgCurrent, bgLabel, h('span', { class: 'pr-spacer' }), bgBtn),
+      picker.el,
       h('p', { class: 'pr-summary' }, t('prSlideCount', { n: slides.length })),
       error),
     h('div', { class: 'dialog-actions' }, cancelBtn, startBtn));
@@ -133,11 +162,14 @@ export function openPresentDialog(deck) {
   dlg.addEventListener('close', () => dlg.remove());
   startBtn.addEventListener('click', () => {
     const sessionId = newSessionId();
+    const style = { ...choice.style };
+    rememberStyle(style);
+    if (onStyle && (style.bg !== startStyle.bg || style.dim !== startStyle.dim)) { try { onStyle(style); } catch { /* saving is best effort */ } }
     if (choice.where === 'screen') {
       // Must run inside the click (user gesture).
       const fs = document.documentElement.requestFullscreen?.({ navigationUI: 'hide' });
       dlg.close();
-      active = new Session(deck, slides, { where: 'screen', mode: choice.mode, sessionId });
+      active = new Session(deck, slides, { where: 'screen', mode: choice.mode, sessionId, style, onStyle });
       active.unlockAudio();
       fs?.catch?.(() => {});
     } else {
@@ -149,7 +181,7 @@ export function openPresentDialog(deck) {
         return;
       }
       dlg.close();
-      const session = new Session(deck, slides, { where: 'presenter', mode: choice.mode, win, sessionId });
+      const session = new Session(deck, slides, { where: 'presenter', mode: choice.mode, win, sessionId, style, onStyle });
       active = session;
       session.unlockAudio();
       placeWindow(win).then((placed) => session.setPlaced(placed));
@@ -183,7 +215,7 @@ async function placeWindow(win) {
 }
 
 class Session {
-  constructor(deck, slides, { where, mode, win = null, sessionId }) {
+  constructor(deck, slides, { where, mode, win = null, sessionId, style = DEFAULT_STYLE, onStyle = null }) {
     this.deckTitle = str(deck.title);
     this.items = deck.items;
     this.slides = [...slides, { id: 'end', itemIndex: -1, kind: 'end', title: t('prEndOfPresentation'), lines: [] }];
@@ -192,6 +224,9 @@ class Session {
     this.win = win;
     this.sessionId = sessionId;
     this.placed = false;
+    this.style = cleanStyle(style);
+    this.onStyle = onStyle;
+    this.black = false; // B: the audience sees black until B again or the next slide
     this.index = 0;
     this.alive = true;
     this.cleanups = [];
@@ -270,6 +305,12 @@ class Session {
     this.elapsed = h('span', { class: 'pr-elapsed' });
     this.audStatus = h('span', { class: 'pr-aud-status' });
     this.reopenBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', hidden: true, onclick: () => this.reopen() }, t('prReopen'));
+    this.blackBadge = h('span', { class: 'pr-badge pr-black-badge', hidden: true }, t('prBlackScreen'));
+    this.blackBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', 'aria-pressed': 'false', title: t('prBlackHint'), onclick: () => this.toggleBlack() }, t('prBlackScreen'));
+    // The background, changed live from a pop-over.
+    this.bgPop = h('div', { class: 'pr-bg-pop', hidden: true, role: 'dialog', 'aria-label': t('prBackground') },
+      bgPicker(this.style, (style) => this.setStyle(style)).el);
+    this.bgBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', 'aria-expanded': 'false', onclick: () => this.showBgPop(this.bgPop.hidden) }, t('prBackground'));
     this.autoText = h('span', { class: 'pr-auto-text' });
     this.playBtn = this.mode === 'auto' ? btn('play', t('prPlayPause'), () => this.togglePlay(), 'pr-play-btn') : null;
     this.strip = h('div', { class: 'pr-strip', role: 'list' });
@@ -288,8 +329,9 @@ class Session {
         h('strong', { class: 'pr-top-title' }, t('prPresenterView')),
         this.deckTitle ? h('span', { class: 'pr-deck-title' }, this.deckTitle) : null,
         h('span', { class: `pr-badge${this.mode === 'auto' ? ' pr-badge-auto' : ''}` }, this.mode === 'auto' ? t('prAutoBadge') : t('prManualBadge')),
-        this.audStatus, this.reopenBtn,
+        this.audStatus, this.reopenBtn, this.blackBadge,
         h('span', { class: 'pr-spacer' }),
+        this.bgBtn, this.blackBtn,
         h('span', { class: 'pr-time' }, icon('clock'), this.clock),
         h('span', { class: 'pr-time' }, h('span', { class: 'pr-dim' }, `${t('prElapsed')} `), this.elapsed),
         h('button', { class: 'btn btn-sm pr-end-btn', type: 'button', onclick: () => this.end() }, icon('close'), t('prEnd'))),
@@ -303,9 +345,38 @@ class Session {
             btn('chevron-right', t('prNext'), () => this.next())),
           this.mode === 'auto' ? h('div', { class: 'pr-auto' }, this.playBtn, this.autoText) : null,
           this.ytBox)),
-      this.strip);
+      this.strip,
+      this.bgPop);
     // Thumbnails need layout to fit: render them once the overlay is in the document.
-    requestAnimationFrame(() => { if (this.alive) this.thumbs.forEach(({ st }, i) => renderSlide(st, this.slides[i])); });
+    requestAnimationFrame(() => { if (this.alive) this.renderThumbs(); });
+  }
+
+  renderThumbs() {
+    this.thumbs.forEach(({ st }, i) => renderSlide(st, this.slides[i], { style: this.style, thumb: true }));
+  }
+
+  /** A new background, live: this screen or the presenter's, and the audience window. */
+  setStyle(style) {
+    this.style = cleanStyle(style);
+    rememberStyle(this.style);
+    if (!this.alive) return;
+    this.render();
+    if (this.thumbs) this.renderThumbs();
+    this.post({ type: 'style', style: this.style });
+    if (this.onStyle) { try { this.onStyle(this.style); } catch { /* best effort */ } }
+  }
+
+  showBgPop(open) {
+    this.bgPop.hidden = !open;
+    this.bgBtn.setAttribute('aria-expanded', String(open));
+  }
+
+  /** B: black the audience's screen, or show the slides again. */
+  toggleBlack(on = !this.black) {
+    if (!this.alive || this.black === on) return;
+    this.black = on;
+    this.post({ type: 'black', on });
+    this.render();
   }
 
   // ---- events ----
@@ -388,8 +459,10 @@ class Session {
     else if (PREV_KEYS.has(key)) this.prev();
     else if (key === 'Home') this.go(0, { user: true });
     else if (key === 'End') this.go(this.slides.length - 1, { user: true });
+    else if (key === 'Escape' && this.bgPop && !this.bgPop.hidden) this.showBgPop(false);
     else if (key === 'Escape') this.end();
     else if (PAUSE_KEYS.has(key) && this.audio) this.togglePlay();
+    else if (BLACK_KEYS.has(key)) this.toggleBlack();
     else return false;
     return true;
   }
@@ -397,7 +470,7 @@ class Session {
   post(msg) { try { this.channel?.postMessage(msg); } catch { /* closed */ } }
   sendDeck() {
     const slides = this.slides.map(({ kind, title, label, lines, attribution, sub, roman }) => ({ kind, title, label, lines, attribution, sub, roman }));
-    this.post({ type: 'deck', slides, index: this.index, placed: this.placed });
+    this.post({ type: 'deck', slides, index: this.index, placed: this.placed, style: this.style, black: this.black });
   }
   setPlaced(placed) { this.placed = placed; if (this.alive) this.sendDeck(); }
 
@@ -416,6 +489,7 @@ class Session {
   go(i, { user = false, fromAudio = false } = {}) {
     if (!this.alive) return;
     this.index = Math.max(0, Math.min(this.slides.length - 1, i));
+    if (this.black && user) { this.black = false; this.post({ type: 'black', on: false }); }
     this.render();
     this.post({ type: 'go', index: this.index });
     if (this.audio && !fromAudio) this.syncAudio(user);
@@ -423,9 +497,14 @@ class Session {
   }
 
   render() {
-    renderSlide(this.stage, this.slides[this.index]);
+    // On this screen a black screen is black; the presenter still sees the slide, marked.
+    const shown = this.black && this.where === 'screen' ? null : this.slides[this.index];
+    renderSlide(this.stage, shown, { style: this.style });
     if (this.where === 'screen') { this.showHint(); return; }
-    renderSlide(this.nextStage, this.slides[this.index + 1] || null);
+    this.stage.classList.toggle('pr-blacked', this.black);
+    this.blackBadge.hidden = !this.black;
+    this.blackBtn.setAttribute('aria-pressed', String(this.black));
+    renderSlide(this.nextStage, this.slides[this.index + 1] || null, { style: this.style, thumb: true });
     this.counter.textContent = `${this.index + 1} / ${this.slides.length}`;
     this.thumbs.forEach(({ b }, i) => {
       b.classList.toggle('current', i === this.index);
@@ -438,7 +517,7 @@ class Session {
     if (!this.hint) return;
     const parts = [`${this.index + 1} / ${this.slides.length}`];
     if (this.mode === 'auto') parts.push(t('prAutoBadge'), t('prPauseHint'));
-    parts.push(t('prEscToExit'));
+    parts.push(this.black ? t('prBlackScreenOn') : t('prBlackHint'), t('prEscToExit'));
     this.hint.textContent = parts.join(' · ');
     this.root.classList.add('show-ui');
     clearTimeout(this.hintTimer);

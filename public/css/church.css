@@ -256,3 +256,9 @@ a.ch-row-title { color: inherit; }
   .ch-song .ch-tag { margin: 0 0 8px 12px; }
   .ch-song a { flex-basis: 100%; }
 }
+
+/* The setlist's slide background (public/js/backgrounds.js). */
+.ch-bg-row { display: flex; align-items: center; gap: 10px; margin: -4px 0 14px; flex-wrap: wrap; }
+.ch-bg-label { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
+.ch-bg-swatch { width: 72px; flex: none; }
+.ch-bg-name { font-size: 13.5px; }

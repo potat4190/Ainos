@@ -416,6 +416,7 @@ CREATE TABLE IF NOT EXISTS setlists (
   org_id       TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   name         TEXT NOT NULL,
   service_date TEXT,
+  slide_style  TEXT,  -- the slides' background as JSON { bg, dim } (public/js/backgrounds.js); NULL = plain black
   created_by   INTEGER,
   updated_at   INTEGER NOT NULL
 );
@@ -491,6 +492,7 @@ function migrate(db) {
       ALTER TABLE songs DROP COLUMN copyright_status;
       ALTER TABLE songs RENAME COLUMN copyright_status_v2 TO copyright_status;`));
   }
+  if (!columns(db, 'setlists').includes('slide_style')) db.exec('ALTER TABLE setlists ADD COLUMN slide_style TEXT');
   if (!columns(db, 'setlist_items').includes('script'))db.exec("ALTER TABLE setlist_items ADD COLUMN script TEXT CHECK (script IN ('devanagari', 'roman', 'both'))");
   // Playlists hold YouTube videos too. track_id was NOT NULL, so the table is
   // made again (SQLite can't drop that); entries keep their ids and positions.

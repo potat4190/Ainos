@@ -529,6 +529,7 @@ CREATE TABLE IF NOT EXISTS setlists (
   org_id       TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   name         TEXT NOT NULL,
   service_date TEXT,
+  slide_style  TEXT,  -- the slides' background as JSON { bg, dim } (public/js/backgrounds.js); NULL = plain black
   created_by   BIGINT,
   updated_at   BIGINT NOT NULL
 );
@@ -546,6 +547,13 @@ CREATE TABLE IF NOT EXISTS setlist_items (
   script         TEXT CHECK (script IN ('devanagari', 'roman', 'both')),  -- a Nepali song's words: Devanagari, Roman letters or both; NULL = as written
   UNIQUE (setlist_id, position)
 );
+-- A setlist's slides can have a background (a colour or a photograph).
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'setlists' AND column_name = 'slide_style') THEN
+    ALTER TABLE setlists ADD COLUMN slide_style TEXT;
+  END IF;
+END $$;
 -- A Nepali song in a setlist is projected in Devanagari, Roman letters or both.
 DO $$
 BEGIN

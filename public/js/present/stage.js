@@ -1,8 +1,11 @@
 // Slide rendering shared by this-screen mode, the presenter view and the audience window.
-// White on pure black, centred, the font size binary-searched so the text fits about 90%
-// of the container. Re-fits whenever the container resizes. Sizes go through CSS custom
+// White, centred, the font size binary-searched so the text fits about 90% of the
+// container. Re-fits whenever the container resizes. Sizes go through CSS custom
 // properties (CSSOM), never style= attributes, so it runs under the strict CSP.
+// The background is pure black unless the style picks a colour or a photograph
+// (public/js/backgrounds.js); blank and end slides are always black.
 import { h, clear } from '../ui.js';
+import { background, cleanStyle } from '../backgrounds.js';
 
 // Largest font size per kind, as a fraction of the stage height, so short lines aren't huge.
 const CAP = { title: 0.13, song: 0.095, scripture: 0.075, text: 0.1 };
@@ -21,15 +24,45 @@ const lineEls = (lines, roman = null) => (Array.isArray(lines) ? lines : []).map
     : h('div', { class: 'stage-line' }, text);
 });
 
+// Kinds of slide drawn over the chosen background; the others stay black.
+const ON_BACKGROUND = new Set(['title', 'song', 'scripture', 'text']);
+
+/**
+ * The background layer for a style: null for plain black, else an element filling its
+ * (positioned) parent: a colour, or a photograph under a darkening scrim. thumb: the
+ * small photograph, for thumbnails and pickers.
+ */
+export function backgroundLayer(style, { thumb = false } = {}) {
+  const s = cleanStyle(style);
+  const b = background(s.bg);
+  if (!b || b.id === 'black') return null;
+  const layer = h('div', { class: 'stage-bg', 'data-bg': b.id, 'aria-hidden': 'true' });
+  layer.dataset.key = `${b.id}|${s.dim}|${thumb ? 't' : ''}`;
+  if (b.type === 'photo') {
+    layer.append(
+      h('img', { class: 'stage-bg-img', src: thumb ? b.thumb : b.src, alt: '', decoding: 'async', draggable: 'false' }),
+      h('div', { class: 'stage-scrim', 'data-dim': s.dim }));
+  }
+  return layer;
+}
+
 /**
  * Render one slide into container (any sized element). slide null or kind 'blank' = black.
  * slide: { kind: 'title'|'song'|'scripture'|'text'|'blank'|'end', title?, lines?, label?, attribution?, sub?, roman? }
+ * style: { bg, dim } (backgrounds.js), default plain black; thumb: use the small photograph.
  */
-export function renderSlide(container, slide) {
+export function renderSlide(container, slide, { style = null, thumb = false } = {}) {
+  const kind = ['title', 'song', 'scripture', 'text', 'end'].includes(slide?.kind) ? slide.kind : 'blank';
+  // Keep the same background element from slide to slide, so a photograph never flickers.
+  const old = container.querySelector(':scope > .stage-bg');
+  const fresh = style && ON_BACKGROUND.has(kind) ? backgroundLayer(style, { thumb }) : null;
+  const layer = fresh && old && old.dataset.key === fresh.dataset.key ? old : fresh;
   clear(container);
   container.classList.add('stage');
-  const kind = ['title', 'song', 'scripture', 'text', 'end'].includes(slide?.kind) ? slide.kind : 'blank';
   container.dataset.kind = kind;
+  if (layer) container.append(layer);
+  container.classList.toggle('on-photo', !!layer?.querySelector('img'));
+  container.classList.toggle('on-color', !!layer && !layer.querySelector('img'));
   let text = null;
   let foot = null;
   if (kind === 'title') {

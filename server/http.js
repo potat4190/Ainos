@@ -107,6 +107,7 @@ const MIME = {
   '.webmanifest': 'application/manifest+json',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
   '.ico': 'image/x-icon',
   '.wav': 'audio/wav',
   '.md': 'text/markdown; charset=utf-8',

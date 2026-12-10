@@ -661,3 +661,5 @@ dialog h2 { margin-bottom: 16px; }
 .legal-page { max-width: 760px; margin: 0 auto; padding: 24px 20px 64px; }
 .legal-brand { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
 .legal-home { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; letter-spacing: -.02em; }
+.legal-sublist { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+.legal-sublist li { margin-bottom: 2px; }

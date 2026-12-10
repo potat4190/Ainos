@@ -11,6 +11,7 @@ import { songsCard } from './church-songs.js';
 import { parseReference, referenceName } from './bible-ref.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { openPresentDialog } from './present/present.js';
+import { bgPicker, bgPreview, bgName } from './present/bg-picker.js';
 import { forgetSyncTargets } from './tapsync.js';
 import { getScript, scriptSwitch, creditLine } from './hymnbook.js';
 import { romanize, hasDevanagari, SCRIPTS } from './translit.js';
@@ -276,8 +277,36 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
   presentBtn?.addEventListener('click', safely(async () => {
     if (!setlist.items.length) { toast(t('chNothingToPresent')); return; }
     const deck = await api.get(orgUrl(org.id, `/setlists/${enc(setlist.id)}/slides`));
-    openPresentDialog({ title: deck.setlist.name, items: deck.items });
+    // A background picked in the Present dialog, or changed live, is saved with the setlist (quietly: a toast would show on the projector).
+    openPresentDialog({ title: deck.setlist.name, items: deck.items, style: deck.style }, { onStyle: can('setlist.edit') ? (style) => saveStyle(style, { quiet: true }) : null });
   }));
+
+  // The slides' background, saved with the setlist. Changes come quickly from a picker, so the save waits for a pause.
+  let styleTimer = 0;
+  const saveStyle = (style, { quiet = false } = {}) => {
+    setlist.style = style;
+    if (slides) slides.style = style;
+    renderStrip();
+    showStyle();
+    clearTimeout(styleTimer);
+    styleTimer = setTimeout(async () => {
+      try {
+        await api.patch(orgUrl(org.id, `/setlists/${enc(setlist.id)}`), { style });
+        if (!quiet) toast(t('prBgSaved'));
+      } catch (err) { toast(errorText(err), { error: true }); }
+    }, 700);
+  };
+  const styleSwatch = h('span', { class: 'ch-bg-swatch' });
+  const styleName = h('span', { class: 'ch-bg-name' });
+  const showStyle = () => {
+    clear(styleSwatch).append(bgPreview(setlist.style));
+    styleName.textContent = bgName(setlist.style?.bg || 'black');
+  };
+  const styleBtn = can('setlist.edit') ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => {
+    const picker = bgPicker(setlist.style, (style) => saveStyle(style));
+    openDialog({ title: t('prBackground'), body: picker.el, wide: true });
+  } }, t('prBgChange')) : null;
+  const styleRow = h('div', { class: 'ch-bg-row' }, h('span', { class: 'ch-bg-label' }, t('prBackground')), styleSwatch, styleName, styleBtn);
   const nameEl = h('strong', {});
   const dateEl = h('span', {});
   const sundayEl = h('span', { class: 'ch-pill', hidden: true }, t('chThisSunday'));
@@ -377,8 +406,14 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     }
     setlist.items.forEach((item, i) => list.append(row(item, i, counts.get(item.id) || 0)));
 
+    renderStrip();
+    showStyle();
+  }
+
+  function renderStrip() {
     clear(strip);
     let n = 0;
+    const style = setlist.style;
     (slides?.items || []).forEach((item, i) => {
       if (!item.slides.length) return;
       strip.append(h('div', { class: 'ch-group' },
@@ -386,6 +421,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
         creditLine(item.credit, 'ch-credit'),
         h('div', { class: 'ch-thumbs' }, item.slides.map((s) => slideThumb(s, ++n, {
           kind: item.kind, caption: item.kind === 'song' ? sectionName(s.label) : t(KIND_LABEL[item.kind]),
+          style: item.kind === 'blank' ? null : style,
         })))));
     });
     stripCount.textContent = n ? num(n) : '';
@@ -417,6 +453,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     list, addBar);
   const slidesCard = can('projection.run') ? h('section', { class: 'ch-card' },
     h('div', { class: 'ch-card-head' }, h('div', {}, h('h2', {}, t('chSlidesTitle'), ' ', stripCount), h('p', { class: 'muted small' }, t('chSlidesSub')))),
+    styleRow,
     strip) : null;
 
   el.append(h('div', { class: 'church' }, rolePreview(org, app), header, setlistCard, slidesCard, setlistsCard({ org, setlists, current: setlist.id, app }), ...churchCards(org, app)));
