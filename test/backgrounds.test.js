@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startTestServer, signup } from './helpers.js';
-import { COLORS, PHOTOS, DIMS, DEFAULT_STYLE, background, cleanStyle, parseStyle, isDefaultStyle } from '../public/js/backgrounds.js';
+import { COLORS, PHOTOS, DIMS, POSITIONS, SIZES, DEFAULT_STYLE, background, cleanStyle, parseStyle, isDefaultStyle } from '../public/js/backgrounds.js';
 import { STRINGS } from '../public/js/i18n.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -58,6 +58,11 @@ test('every background and darkness has a name in the interface, and every colou
   const css = fs.readFileSync(path.join(ROOT, 'public', 'css', 'present.css'), 'utf8');
   for (const c of COLORS.filter((x) => x.id !== 'black')) assert.match(css, new RegExp(`\\.stage-bg\\[data-bg="${c.id}"\\] \\{ background:`), c.id);
   for (const d of DIMS.filter((x) => x !== 'medium')) assert.match(css, new RegExp(`\\.stage-scrim\\[data-dim="${d}"\\]`), d);
+  // Where the words sit and how large they grow: named, and the lower third styled.
+  for (const v of POSITIONS) assert.ok(STRINGS.en[`prBgWords_${v}`], `prBgWords_${v} is a string`);
+  for (const v of SIZES) assert.ok(STRINGS.en[`prBgSize_${v}`], `prBgSize_${v} is a string`);
+  assert.match(css, /\.stage\.pos-lower \.stage-text \{/);
+  assert.match(fs.readFileSync(path.join(ROOT, 'public', 'js', 'present', 'stage.js'), 'utf8'), /'pos-lower'/);
   // The copyright page lists the photographs from the same manifest.
   const legal = fs.readFileSync(path.join(ROOT, 'public', 'js', 'legal.js'), 'utf8');
   assert.match(legal, /import \{ PHOTOS \} from '\.\/backgrounds\.js'/);
@@ -85,6 +90,20 @@ test('cleanStyle keeps known values only; parseStyle refuses anything else', () 
   }
   assert.ok(isDefaultStyle(DEFAULT_STYLE));
   assert.ok(!isDefaultStyle({ bg: 'candle', dim: 'medium' }));
+
+  // Where the words sit and how large they grow: left out at their defaults, so older styles read the same.
+  assert.deepEqual(cleanStyle({ bg: 'chroma', pos: 'lower', size: 'large' }), { bg: 'chroma', dim: 'medium', pos: 'lower', size: 'large' });
+  assert.deepEqual(cleanStyle({ bg: 'wine', pos: 'middle', size: 'normal' }), { bg: 'wine', dim: 'medium' });
+  assert.deepEqual(cleanStyle({ bg: 'wine', pos: 'top', size: 9 }), { bg: 'wine', dim: 'medium' });
+  assert.deepEqual(parseStyle({ bg: 'royal', pos: 'lower' }), { bg: 'royal', dim: 'medium', pos: 'lower' });
+  assert.deepEqual(parseStyle({ bg: 'candle', dim: 'strong', size: 'small' }), { bg: 'candle', dim: 'strong', size: 'small' });
+  assert.deepEqual(parseStyle({ bg: 'royal', pos: 'middle', size: 'normal' }), { bg: 'royal', dim: 'medium' });
+  for (const bad of [{ bg: 'royal', pos: 'top' }, { bg: 'royal', pos: null }, { bg: 'royal', size: 2 }, { bg: 'royal', size: 'huge' }, { bg: 'royal', pos: ['lower'] }]) {
+    assert.equal(parseStyle(bad), null, JSON.stringify(bad));
+  }
+  assert.ok(!isDefaultStyle({ bg: 'black', dim: 'medium', pos: 'lower' }));
+  assert.ok(!isDefaultStyle({ bg: 'black', dim: 'medium', size: 'large' }));
+  assert.equal(background('chroma').type, 'color');
 });
 
 let srv;
@@ -133,11 +152,15 @@ test('a setlist keeps its background: leaders set it, operators present with it,
   assert.equal(deck.status, 200, deck.text);
   assert.deepEqual(deck.json.style, { bg: 'cross-dusk', dim: 'strong' });
 
+  // The lower third over a green screen, larger words: stored and handed to the slides.
+  const stream = { bg: 'chroma', dim: 'medium', pos: 'lower', size: 'large' };
+  assert.deepEqual((await admin.patch(url, { style: stream })).json.style, stream);
+  assert.deepEqual((await admin.get(`${url}/slides`)).json.style, stream);
   // A colour; dim defaults.
   assert.deepEqual((await admin.patch(url, { style: { bg: 'wine' } })).json.style, { bg: 'wine', dim: 'medium' });
 
   // Anything unknown is refused and changes nothing.
-  for (const style of ['wine', { bg: 'nope' }, { bg: 'wine', dim: 'max' }, { bg: 'wine', url: 'https://evil.example/x.jpg' }, [], 5, { bg: '/img/backgrounds/candle.jpg' }]) {
+  for (const style of ['wine', { bg: 'nope' }, { bg: 'wine', dim: 'max' }, { bg: 'wine', url: 'https://evil.example/x.jpg' }, [], 5, { bg: '/img/backgrounds/candle.jpg' }, { bg: 'wine', pos: 'top' }, { bg: 'wine', size: 'giant' }]) {
     const r = await admin.patch(url, { style });
     assert.equal(r.status, 400, `${JSON.stringify(style)}: ${r.text}`);
   }

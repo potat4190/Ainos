@@ -11,7 +11,7 @@ import { api } from '../api.js';
 import { renderSlide } from './stage.js';
 import { mountYouTube, STATE as YT_STATE } from '../youtube.js';
 import { cleanStyle, background, DEFAULT_STYLE } from '../backgrounds.js';
-import { bgPicker, bgPreview, bgName, rememberedStyle, rememberStyle } from './bg-picker.js';
+import { bgPicker, bgPreview, styleName, rememberedStyle, rememberStyle } from './bg-picker.js';
 import { addLyricsDialog, lyricsItem } from './add-lyrics.js';
 import { COUNTDOWN_MINUTES, COUNTDOWN_KEY_MINUTES, newCountdown } from './countdown.js';
 
@@ -147,7 +147,7 @@ export function openPresentDialog(deck, { onStyle = null, onKeepLyrics = null, o
   const bgLabel = h('span', { class: 'pr-bg-name' });
   const showBg = () => {
     clear(bgCurrent).append(bgPreview(choice.style));
-    bgLabel.textContent = bgName(choice.style.bg);
+    bgLabel.textContent = styleName(choice.style);
     // Fetch the full-size photograph now, so the first slide doesn't wait for it.
     const photo = background(choice.style.bg);
     if (photo?.src) new Image().src = photo.src;

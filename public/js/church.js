@@ -11,7 +11,7 @@ import { songsCard } from './church-songs.js';
 import { parseReference, referenceName } from './bible-ref.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { openPresentDialog } from './present/present.js';
-import { bgPicker, bgPreview, bgName } from './present/bg-picker.js';
+import { bgPicker, bgPreview, styleName as describeStyle } from './present/bg-picker.js';
 import { addLyricsDialog, lyricsItem } from './present/add-lyrics.js';
 import { orderRows, orderText } from './order-text.js';
 import { forgetSyncTargets } from './tapsync.js';
@@ -367,7 +367,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
   const styleName = h('span', { class: 'ch-bg-name' });
   const showStyle = () => {
     clear(styleSwatch).append(bgPreview(setlist.style));
-    styleName.textContent = bgName(setlist.style?.bg || 'black');
+    styleName.textContent = describeStyle(setlist.style);
   };
   const styleBtn = can('setlist.edit') ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => {
     const picker = bgPicker(setlist.style, (style) => saveStyle(style));

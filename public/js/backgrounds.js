@@ -10,8 +10,11 @@
 const commons = (file) => `https://commons.wikimedia.org/wiki/File:${file}`;
 const key = (id) => `prBg_${id}`;
 
-/** Plain colours (black first: the default, and what blank slides always are). */
-export const COLORS = Object.freeze(['black', 'midnight', 'royal', 'wine', 'forest', 'slate']
+/**
+ * Plain colours (black first: the default, and what blank slides always are). chroma: a
+ * green screen, for streaming software to key out (the words over the camera picture).
+ */
+export const COLORS = Object.freeze(['black', 'midnight', 'royal', 'wine', 'forest', 'slate', 'chroma']
   .map((id) => Object.freeze({ id, type: 'color', nameKey: key(id) })));
 
 /** Photographs: CC0 1.0 from Wikimedia Commons; author null where Commons names nobody. */
@@ -38,7 +41,24 @@ export const PHOTOS = Object.freeze([
 /** How much a photograph is darkened behind the words. */
 export const DIMS = Object.freeze(['light', 'medium', 'strong']);
 
+/** Where the words sit: the middle of the screen, or the lower third (e.g. over a camera picture in a live stream). */
+export const POSITIONS = Object.freeze(['middle', 'lower']);
+
+/** How large the words may grow (they always shrink to fit). */
+export const SIZES = Object.freeze(['small', 'normal', 'large']);
+
 export const DEFAULT_STYLE = Object.freeze({ bg: 'black', dim: 'medium' });
+
+// pos and size are left out of a style at their defaults, so a style saved before they
+// existed, and one that doesn't use them, is the same { bg, dim } it always was.
+const DEFAULT_POS = 'middle';
+const DEFAULT_SIZE = 'normal';
+const STYLE_KEYS = new Set(['bg', 'dim', 'pos', 'size']);
+const withLayout = (style, pos, size) => {
+  if (pos !== DEFAULT_POS) style.pos = pos;
+  if (size !== DEFAULT_SIZE) style.size = size;
+  return style;
+};
 
 const BY_ID = new Map([...COLORS, ...PHOTOS].map((b) => [b.id, b]));
 
@@ -52,17 +72,22 @@ export const background = (id) => (typeof id === 'string' && BY_ID.get(id)) || n
 export function cleanStyle(v) {
   const bg = background(v?.bg) ? v.bg : DEFAULT_STYLE.bg;
   const dim = DIMS.includes(v?.dim) ? v.dim : DEFAULT_STYLE.dim;
-  return { bg, dim };
+  const pos = POSITIONS.includes(v?.pos) ? v.pos : DEFAULT_POS;
+  const size = SIZES.includes(v?.size) ? v.size : DEFAULT_SIZE;
+  return withLayout({ bg, dim }, pos, size);
 }
 
-/** Strict, for the API: { bg, dim } with known values (dim optional), or null. */
+/** Strict, for the API: { bg, dim?, pos?, size? } with known values, or null. */
 export function parseStyle(v) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
-  if (Object.keys(v).some((k) => k !== 'bg' && k !== 'dim')) return null;
+  if (Object.keys(v).some((k) => !STYLE_KEYS.has(k))) return null;
   if (!background(v.bg)) return null;
   if (v.dim !== undefined && !DIMS.includes(v.dim)) return null;
-  return { bg: v.bg, dim: v.dim ?? DEFAULT_STYLE.dim };
+  if (v.pos !== undefined && !POSITIONS.includes(v.pos)) return null;
+  if (v.size !== undefined && !SIZES.includes(v.size)) return null;
+  return withLayout({ bg: v.bg, dim: v.dim ?? DEFAULT_STYLE.dim }, v.pos ?? DEFAULT_POS, v.size ?? DEFAULT_SIZE);
 }
 
-/** Whether a style is the default (plain black), so nothing needs saving or showing. */
-export const isDefaultStyle = (s) => s?.bg === DEFAULT_STYLE.bg && (s?.dim ?? DEFAULT_STYLE.dim) === DEFAULT_STYLE.dim;
+/** Whether a style is the default (plain black, words in the middle), so nothing needs saving or showing. */
+export const isDefaultStyle = (s) => s?.bg === DEFAULT_STYLE.bg && (s?.dim ?? DEFAULT_STYLE.dim) === DEFAULT_STYLE.dim
+  && (s?.pos ?? DEFAULT_POS) === DEFAULT_POS && (s?.size ?? DEFAULT_SIZE) === DEFAULT_SIZE;

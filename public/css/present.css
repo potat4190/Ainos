@@ -167,6 +167,17 @@ body:has(.pr-overlay) .toasts { bottom: 24px; }
 .stage-bg[data-bg="wine"] { background: radial-gradient(ellipse at 50% 30%, #6e1b2c 0%, #3b0c18 55%, #1a050a 100%); }
 .stage-bg[data-bg="forest"] { background: radial-gradient(ellipse at 50% 30%, #1e5039 0%, #0e2b1e 55%, #06140d 100%); }
 .stage-bg[data-bg="slate"] { background: radial-gradient(ellipse at 50% 30%, #3b4756 0%, #1f2631 55%, #0d1117 100%); }
+.stage-bg[data-bg="chroma"] { background: #00b140; } /* broadcast green, one flat colour so it keys out cleanly */
+.stage.on-color:has(> .stage-bg[data-bg="chroma"]) .stage-foot { color: #fff; }
+
+/* Lower third (style pos 'lower'): the words at the foot of the screen, e.g. over a camera
+   picture in a live stream; a photograph darkens towards the bottom instead of all over. */
+.stage.pos-lower .stage-text { top: auto; bottom: 5%; translate: -50% 0; }
+.stage.pos-lower.has-foot .stage-text { top: auto; bottom: 9.5%; }
+.stage.pos-lower .stage-foot { bottom: 2.5%; }
+.stage.pos-lower .stage-scrim { background: linear-gradient(to bottom, rgb(0 0 0 / 0) 35%, rgb(0 0 0 / .8) 80%); }
+.stage.pos-lower .stage-scrim[data-dim="light"] { background: linear-gradient(to bottom, rgb(0 0 0 / 0) 45%, rgb(0 0 0 / .6) 85%); }
+.stage.pos-lower .stage-scrim[data-dim="strong"] { background: linear-gradient(to bottom, rgb(0 0 0 / .15) 25%, rgb(0 0 0 / .9) 75%); }
 
 /* The church page's slide thumbnails over the setlist's background. */
 .ch-screen { position: relative; }

@@ -10,6 +10,8 @@ import { countdownText } from './countdown.js';
 
 // Largest font size per kind, as a fraction of the stage height, so short lines aren't huge.
 const CAP = { title: 0.13, song: 0.095, scripture: 0.075, text: 0.1, countdown: 0.3 };
+// The style's text size: how far the cap above grows or shrinks.
+const SIZE = { small: 0.8, normal: 1, large: 1.25 };
 
 const ro = typeof ResizeObserver !== 'undefined'
   ? new ResizeObserver((entries) => { for (const e of entries) fit(e.target); })
@@ -64,10 +66,12 @@ export function backgroundLayer(style, { thumb = false } = {}) {
  * Render one slide into container (any sized element). slide null or kind 'blank' = black.
  * slide: { kind: 'title'|'song'|'scripture'|'text'|'blank'|'end', title?, lines?, label?, attribution?, sub?, roman? },
  * or { kind: 'countdown', endsAt, label } (present/countdown.js), which ticks by itself.
- * style: { bg, dim } (backgrounds.js), default plain black; thumb: use the small photograph.
+ * style: { bg, dim, pos?, size? } (backgrounds.js), default plain black with the words in
+ * the middle; thumb: use the small photograph. A countdown stays in the middle.
  */
 export function renderSlide(container, slide, { style = null, thumb = false } = {}) {
   const kind = ['title', 'song', 'scripture', 'text', 'end', 'countdown'].includes(slide?.kind) ? slide.kind : 'blank';
+  const layout = style ? cleanStyle(style) : null;
   ticking.delete(container);
   // Keep the same background element from slide to slide, so a photograph never flickers.
   const old = container.querySelector(':scope > .stage-bg');
@@ -79,6 +83,8 @@ export function renderSlide(container, slide, { style = null, thumb = false } = 
   if (layer) container.append(layer);
   container.classList.toggle('on-photo', !!layer?.querySelector('img'));
   container.classList.toggle('on-color', !!layer && !layer.querySelector('img'));
+  container.classList.toggle('pos-lower', layout?.pos === 'lower' && kind !== 'countdown');
+  container.dataset.size = layout?.size || 'normal';
   let text = null;
   let foot = null;
   if (kind === 'title') {
@@ -123,10 +129,11 @@ export function fit(container) {
   if (!box) return;
   const foot = container.querySelector(':scope > .stage-foot');
   const maxW = W * 0.9;
-  const maxH = H * (foot ? 0.8 : 0.9);
+  const lower = container.classList.contains('pos-lower');
+  const maxH = H * (lower ? (foot ? 0.27 : 0.3) : foot ? 0.8 : 0.9);
   box.style.setProperty('--stage-w', `${maxW.toFixed(2)}px`);
   let lo = 1;
-  let hi = Math.max(2, H * (CAP[container.dataset.kind] || 0.1));
+  let hi = Math.max(2, H * (CAP[container.dataset.kind] || 0.1) * (SIZE[container.dataset.size] || 1));
   const fits = (px) => {
     box.style.setProperty('--slide-size', `${px.toFixed(2)}px`);
     return box.scrollWidth <= maxW + 0.5 && box.scrollHeight <= maxH + 0.5;
