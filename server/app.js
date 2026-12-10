@@ -863,7 +863,9 @@ export async function createApp({
     }
 
     const file = safeJoin(publicDir, pathname === '/' ? 'index.html' : pathname);
-    if (file && serveFile(req, res, file, { cacheControl: 'no-cache', headers: pathname === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {} })) return;
+    // The slide background photographs never change under a name: cached for a day, as vercel.json says.
+    const cacheControl = pathname.startsWith('/img/backgrounds/') ? 'public, max-age=86400' : 'no-cache';
+    if (file && serveFile(req, res, file, { cacheControl, headers: pathname === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {} })) return;
     // SPA fallback (hash routing makes this rare, but deep links still work)
     if (!path.extname(pathname)) return serveFile(req, res, path.join(publicDir, 'index.html'));
     throw new HttpError(404, 'Not found');

@@ -102,7 +102,11 @@ test('background photographs are served as JPEG', async () => {
   assert.equal(r.headers.get('content-type'), 'image/jpeg');
   assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
   const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
-  assert.ok(vercel.headers.some((x) => x.source === '/img/backgrounds/(.*)'), 'cached by the CDN for a day');
+  const rule = vercel.headers.find((x) => x.source === '/img/backgrounds/(.*)');
+  assert.ok(rule, 'cached by the CDN for a day');
+  // The local server says the same as vercel.json; the app's own files stay no-cache.
+  assert.equal(r.headers.get('cache-control'), rule.headers.find((x) => x.key === 'Cache-Control').value);
+  assert.equal((await fetch(`${srv.base}/js/backgrounds.js`)).headers.get('cache-control'), 'no-cache');
 });
 
 test('a setlist keeps its background: leaders set it, operators present with it, nobody stores anything unknown', async () => {

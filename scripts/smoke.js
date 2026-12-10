@@ -90,6 +90,13 @@ const unsigned = await get(manifest.file.url.split('?')[0]);
 check(unsigned.status === 403, `unsigned media refused -> ${unsigned.status}`);
 const art = await get(track.album.cover);
 check(art.status === 200 && /svg/.test(art.headers.get('content-type') || ''), `album art -> ${art.status}`);
+// Slide backgrounds and the presentation's modules (2026-12-10): served, cached by the CDN for a day.
+const bg = await get('/img/backgrounds/cross-dusk-thumb.jpg');
+check(bg.status === 200 && /image\/jpeg/.test(bg.headers.get('content-type') || '') && /max-age=86400/.test(bg.headers.get('cache-control') || ''), `a slide background photograph -> ${bg.status} ${bg.headers.get('cache-control')}`);
+for (const js of ['/js/backgrounds.js', '/js/slides.js', '/js/order-text.js', '/js/present/countdown.js', '/js/present/add-lyrics.js', '/js/present/bg-picker.js']) {
+  const r = await get(js);
+  check(r.status === 200 && /javascript/.test(r.headers.get('content-type') || ''), `${js} -> ${r.status}`);
+}
 const doc = await get('/docs/HOW-SPOTIFY-WORKS.md');
 check(doc.status === 200, `evidence report -> ${doc.status}`);
 
@@ -203,6 +210,8 @@ if (orgs?.length) {
     check(songs.length >= 3 && songs.every((i) => i.slides.length > 0), 'setlist songs have slides');
     check(songs.some((i) => i.hasTimings && i.slides.some((s) => Number.isFinite(s.startMs))), 'a hymn has timed slides for automatic mode');
     check(deck?.items?.some((i) => i.kind === 'scripture' && i.slides[0]?.lines?.length), 'the Scripture reading has a slide');
+    // Slide backgrounds (2026-12-10): the deck carries the setlist's background (null = plain black).
+    check(deck && 'style' in deck && (deck.style === null || typeof deck.style?.bg === 'string'), 'the slides carry the setlist\'s background');
   }
   // The church's songs: the list, one song and its slides.
   const list = (await call('GET', `/api/orgs/${org.id}/songs`)).json;
