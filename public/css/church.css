@@ -264,3 +264,19 @@ a.ch-row-title { color: inherit; }
 .ch-bg-name { font-size: 13.5px; }
 .ch-head-btns { display: flex; flex-direction: column; align-items: stretch; gap: 8px; flex: none; }
 @media (max-width: 640px) { .ch-head-btns { margin-left: auto; } }
+
+/* ---- the order of service, copied or printed (order-text.js) ---- */
+.ch-card-btns { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.ch-order-text { width: 100%; font: 13.5px/1.5 inherit; background: var(--panel-3); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; resize: vertical; }
+.ch-print { display: none; }
+@media print {
+  body.ch-printing > :not(.ch-print) { display: none !important; }
+  body.ch-printing { background: #fff; color: #000; }
+  body.ch-printing .ch-print { display: block; padding: 0 8mm; font: 12pt/1.45 Georgia, 'Times New Roman', serif; color: #000; }
+  .ch-print h1 { margin: 0 0 2pt; font-size: 20pt; }
+  .ch-print-sub { margin: 0 0 14pt; color: #444; }
+  .ch-print ol { margin: 0; padding-left: 20pt; }
+  .ch-print li { margin: 0 0 6pt; break-inside: avoid; }
+  .ch-print-title { font-weight: 700; }
+  .ch-print-detail { display: block; color: #444; font-size: 10.5pt; }
+}

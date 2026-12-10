@@ -13,6 +13,7 @@ import { parseHymnNumber } from './hymn-number.js';
 import { openPresentDialog } from './present/present.js';
 import { bgPicker, bgPreview, bgName } from './present/bg-picker.js';
 import { addLyricsDialog, lyricsItem } from './present/add-lyrics.js';
+import { orderRows, orderText } from './order-text.js';
 import { forgetSyncTargets } from './tapsync.js';
 import { getScript, scriptSwitch, creditLine } from './hymnbook.js';
 import { romanize, hasDevanagari, SCRIPTS } from './translit.js';
@@ -509,10 +510,40 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     await refresh();
   }) }, t('chEdit')) : null;
 
+  // The order of service for the band: copied as text for a chat, or printed. Titles only.
+  const copyOrder = async () => {
+    const text = orderText(setlist, { church: org.name, date: fmtDate(setlist.service_date) });
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t('chCopiedOrder'));
+    } catch {
+      const area = h('textarea', { class: 'ch-order-text', readonly: true, rows: String(Math.min(16, text.split('\n').length + 1)), 'aria-label': t('chCopyOrderTitle') });
+      area.value = text;
+      openDialog({ title: t('chCopyOrderTitle'), body: [h('p', { class: 'muted small' }, t('chCopyOrderHelp')), area] });
+      area.select();
+    }
+  };
+  const printOrder = () => {
+    document.querySelector('body > .ch-print')?.remove();
+    const sheet = h('section', { class: 'ch-print' },
+      h('h1', {}, setlist.name),
+      h('p', { class: 'ch-print-sub' }, [org.name, fmtDate(setlist.service_date)].filter(Boolean).join(' · ')),
+      h('ol', {}, orderRows(setlist).map((r) => h('li', {}, h('span', { class: 'ch-print-title' }, r.title), r.detail ? h('span', { class: 'ch-print-detail' }, r.detail) : null))));
+    const done = () => { sheet.remove(); document.body.classList.remove('ch-printing'); };
+    window.addEventListener('afterprint', done, { once: true });
+    document.body.append(sheet);
+    document.body.classList.add('ch-printing');
+    window.print();
+  };
+  const shareBtns = h('div', { class: 'ch-card-btns' },
+    h('button', { type: 'button', class: 'btn btn-ghost btn-sm', title: t('chCopyOrderHint'), onclick: safely(copyOrder) }, t('chCopyOrder')),
+    h('button', { type: 'button', class: 'btn btn-ghost btn-sm', title: t('chPrintOrderHint'), onclick: printOrder }, t('chPrintOrder')),
+    editBtn);
+
   const setlistCard = h('section', { class: 'ch-card' },
     h('div', { class: 'ch-card-head' },
       h('div', {}, h('h2', {}, t('chSetlistTitle')), h('p', { class: 'muted small' }, can('setlist.edit') ? t('chSetlistSub') : '')),
-      editBtn),
+      shareBtns),
     list, addBar);
   const slidesCard = can('projection.run') ? h('section', { class: 'ch-card' },
     h('div', { class: 'ch-card-head' }, h('div', {}, h('h2', {}, t('chSlidesTitle'), ' ', stripCount), h('p', { class: 'muted small' }, t('chSlidesSub')))),
