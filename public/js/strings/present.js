@@ -58,6 +58,15 @@ export default {
     prBlackScreen: 'Black screen',
     prBlackScreenOn: 'Screen is black: press B to show the slides',
     prBlackHint: 'B for a black screen',
+    // A countdown on the slides (present/countdown.js)
+    prCountdown: 'Countdown',
+    prCountdownStart: 'Show a countdown on the screen',
+    prCountdownNote: '“{label} 4:59”, over the background. The slides come back when it reaches 0:00, or when you move to a slide.',
+    prCountdownLabel: 'Service begins in',
+    prCountdownMin: '{n} min',
+    prCountdownStop: 'Stop the countdown',
+    prCountdownHint: 'C for a countdown',
+    prCountdownStopHint: 'C to stop the countdown',
     // Lyrics straight into a presentation (present/add-lyrics.js)
     prAddLyrics: 'Add lyrics',
     prAddLyricsTitle: 'Add lyrics to the slides',

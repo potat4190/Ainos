@@ -13,12 +13,15 @@ import { mountYouTube, STATE as YT_STATE } from '../youtube.js';
 import { cleanStyle, background, DEFAULT_STYLE } from '../backgrounds.js';
 import { bgPicker, bgPreview, bgName, rememberedStyle, rememberStyle } from './bg-picker.js';
 import { addLyricsDialog, lyricsItem } from './add-lyrics.js';
+import { COUNTDOWN_MINUTES, COUNTDOWN_KEY_MINUTES, newCountdown } from './countdown.js';
 
 const NEXT_KEYS = new Set(['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Spacebar']);
 const PREV_KEYS = new Set(['ArrowLeft', 'ArrowUp', 'PageUp']);
 const PAUSE_KEYS = new Set(['p', 'P', 'k', 'K', 'MediaPlayPause']);
 const BLACK_KEYS = new Set(['b', 'B', '.']); // most clickers' "black screen" button sends B or .
 const LYRICS_KEYS = new Set(['l', 'L']);
+const COUNTDOWN_KEYS = new Set(['c', 'C']);
+const COUNTDOWN_HOLD_MS = 2000; // 0:00 stays this long, then the slides come back
 /** A key aimed at a field or a dialog (adding lyrics, the background pop-over's own controls) is not a slide change. */
 const typing = (e) => !!e.target?.closest?.('input, textarea, select, [contenteditable="true"], dialog');
 const POPUP_FEATURES = 'popup,width=1024,height=576,left=80,top=80';
@@ -241,6 +244,8 @@ class Session {
     this.cleanups = [];
     this.fsEntered = false;
     this.fsLost = false;
+    this.countdown = null; // { endsAt, label } while a countdown shows instead of the slides
+    this.cdTimer = 0;
     this.startedAt = Date.now();
     this.prevFocus = document.activeElement;
     this.computeGroups();
@@ -326,6 +331,14 @@ class Session {
     this.bgPop = h('div', { class: 'pr-bg-pop', hidden: true, role: 'dialog', 'aria-label': t('prBackground') },
       bgPicker(this.style, (style) => this.setStyle(style)).el);
     this.bgBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', 'aria-expanded': 'false', onclick: () => this.showBgPop(this.bgPop.hidden) }, t('prBackground'));
+    // A countdown before the service, from a pop-over too.
+    this.cdStop = h('button', { class: 'btn btn-sm pr-end-btn', type: 'button', hidden: true, onclick: () => { this.stopCountdown(); this.showCdPop(false); } }, t('prCountdownStop'));
+    this.cdPop = h('div', { class: 'pr-bg-pop pr-cd-pop', hidden: true, role: 'dialog', 'aria-label': t('prCountdown') },
+      h('div', { class: 'pr-label' }, t('prCountdownStart')),
+      h('p', { class: 'pr-cd-note' }, t('prCountdownNote', { label: t('prCountdownLabel') })),
+      h('div', { class: 'pr-cd-mins' }, COUNTDOWN_MINUTES.map((m) => h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { this.startCountdown(m); this.showCdPop(false); } }, t('prCountdownMin', { n: m })))),
+      this.cdStop);
+    this.cdBtn = h('button', { class: 'btn btn-ghost btn-sm pr-cd-btn', type: 'button', 'aria-expanded': 'false', title: t('prCountdownHint'), onclick: () => this.showCdPop(this.cdPop.hidden) }, icon('clock'), t('prCountdown'));
     this.autoText = h('span', { class: 'pr-auto-text' });
     this.playBtn = this.mode === 'auto' ? btn('play', t('prPlayPause'), () => this.togglePlay(), 'pr-play-btn') : null;
     this.strip = h('div', { class: 'pr-strip', role: 'list' });
@@ -337,7 +350,7 @@ class Session {
         h('span', { class: `pr-badge${this.mode === 'auto' ? ' pr-badge-auto' : ''}` }, this.mode === 'auto' ? t('prAutoBadge') : t('prManualBadge')),
         this.audStatus, this.reopenBtn, this.blackBadge,
         h('span', { class: 'pr-spacer' }),
-        lyricsBtn, this.bgBtn, this.blackBtn,
+        lyricsBtn, this.cdBtn, this.bgBtn, this.blackBtn,
         h('span', { class: 'pr-time' }, icon('clock'), this.clock),
         h('span', { class: 'pr-time' }, h('span', { class: 'pr-dim' }, `${t('prElapsed')} `), this.elapsed),
         h('button', { class: 'btn btn-sm pr-end-btn', type: 'button', onclick: () => this.end() }, icon('close'), t('prEnd'))),
@@ -352,7 +365,7 @@ class Session {
           this.mode === 'auto' ? h('div', { class: 'pr-auto' }, this.playBtn, this.autoText) : null,
           this.ytBox)),
       this.strip,
-      this.bgPop);
+      this.bgPop, this.cdPop);
     // Thumbnails need layout to fit: render them once the overlay is in the document.
     requestAnimationFrame(() => { if (this.alive) this.renderThumbs(); });
   }
@@ -389,7 +402,38 @@ class Session {
   showBgPop(open) {
     this.bgPop.hidden = !open;
     this.bgBtn.setAttribute('aria-expanded', String(open));
+    if (open && this.cdPop) this.showCdPop(false);
   }
+
+  showCdPop(open) {
+    if (!this.cdPop) return;
+    this.cdPop.hidden = !open;
+    this.cdBtn.setAttribute('aria-expanded', String(open));
+    if (open) this.showBgPop(false);
+  }
+
+  /** C, or the presenter's Countdown: "Service begins in 4:59" over the background, on both screens. */
+  startCountdown(minutes) {
+    if (!this.alive) return;
+    if (this.black) { this.black = false; this.post({ type: 'black', on: false }); }
+    this.countdown = newCountdown(minutes, t('prCountdownLabel'));
+    clearInterval(this.cdTimer);
+    // When it has run out (and shown 0:00 for a moment), the slides come back.
+    this.cdTimer = setInterval(() => { if (this.countdown && Date.now() >= this.countdown.endsAt + COUNTDOWN_HOLD_MS) this.stopCountdown(); }, 500);
+    this.post({ type: 'countdown', countdown: this.countdown });
+    this.render();
+  }
+
+  stopCountdown({ quiet = false } = {}) {
+    clearInterval(this.cdTimer);
+    this.cdTimer = 0;
+    if (!this.countdown) return;
+    this.countdown = null;
+    this.post({ type: 'countdown', countdown: null });
+    if (!quiet && this.alive) this.render();
+  }
+
+  cdSlide() { return this.countdown ? { kind: 'countdown', ...this.countdown } : null; }
 
   /**
    * L: add lyrics to the running presentation. On this screen the slides go black while the
@@ -548,10 +592,12 @@ class Session {
     else if (key === 'Home') this.go(0, { user: true });
     else if (key === 'End') this.go(this.slides.length - 1, { user: true });
     else if (key === 'Escape' && this.bgPop && !this.bgPop.hidden) this.showBgPop(false);
+    else if (key === 'Escape' && this.cdPop && !this.cdPop.hidden) this.showCdPop(false);
     else if (key === 'Escape') this.end();
     else if (PAUSE_KEYS.has(key) && this.audio) this.togglePlay();
     else if (BLACK_KEYS.has(key)) this.toggleBlack();
     else if (LYRICS_KEYS.has(key)) this.addLyrics();
+    else if (COUNTDOWN_KEYS.has(key)) { if (this.countdown) this.stopCountdown(); else this.startCountdown(COUNTDOWN_KEY_MINUTES); }
     else return false;
     return true;
   }
@@ -559,7 +605,7 @@ class Session {
   post(msg) { try { this.channel?.postMessage(msg); } catch { /* closed */ } }
   sendDeck() {
     const slides = this.slides.map(({ kind, title, label, lines, attribution, sub, roman }) => ({ kind, title, label, lines, attribution, sub, roman }));
-    this.post({ type: 'deck', slides, index: this.index, placed: this.placed, style: this.style, black: this.black });
+    this.post({ type: 'deck', slides, index: this.index, placed: this.placed, style: this.style, black: this.black, countdown: this.countdown });
   }
   setPlaced(placed) { this.placed = placed; if (this.alive) this.sendDeck(); }
 
@@ -579,6 +625,7 @@ class Session {
     if (!this.alive) return;
     this.index = Math.max(0, Math.min(this.slides.length - 1, i));
     if (this.black && user) { this.black = false; this.post({ type: 'black', on: false }); }
+    if (this.countdown && user) this.stopCountdown({ quiet: true });
     this.render();
     this.post({ type: 'go', index: this.index });
     if (this.audio && !fromAudio) this.syncAudio(user);
@@ -587,13 +634,16 @@ class Session {
 
   render() {
     // On this screen a black screen is black; the presenter still sees the slide, marked.
-    const shown = this.black && this.where === 'screen' ? null : this.slides[this.index];
+    // A countdown shows instead of the slides, on both screens; afterwards the current slide is next.
+    const shown = this.black && this.where === 'screen' ? null : this.countdown ? this.cdSlide() : this.slides[this.index];
     renderSlide(this.stage, shown, { style: this.style });
     if (this.where === 'screen') { this.showHint(); return; }
     this.stage.classList.toggle('pr-blacked', this.black);
     this.blackBadge.hidden = !this.black;
     this.blackBtn.setAttribute('aria-pressed', String(this.black));
-    renderSlide(this.nextStage, this.slides[this.index + 1] || null, { style: this.style, thumb: true });
+    renderSlide(this.nextStage, (this.countdown ? this.slides[this.index] : this.slides[this.index + 1]) || null, { style: this.style, thumb: true });
+    this.cdBtn.setAttribute('aria-pressed', String(!!this.countdown));
+    this.cdStop.hidden = !this.countdown;
     this.counter.textContent = `${this.index + 1} / ${this.slides.length}`;
     this.thumbs.forEach(({ b }, i) => {
       b.classList.toggle('current', i === this.index);
@@ -606,7 +656,7 @@ class Session {
     if (!this.hint) return;
     const parts = [`${this.index + 1} / ${this.slides.length}`];
     if (this.mode === 'auto') parts.push(t('prAutoBadge'), t('prPauseHint'));
-    parts.push(this.black ? t('prBlackScreenOn') : t('prBlackHint'), t('prLyricsHint'), t('prEscToExit'));
+    parts.push(this.black ? t('prBlackScreenOn') : t('prBlackHint'), t('prLyricsHint'), this.countdown ? t('prCountdownStopHint') : t('prCountdownHint'), t('prEscToExit'));
     this.hint.textContent = parts.join(' · ');
     this.root.classList.add('show-ui');
     clearTimeout(this.hintTimer);
@@ -831,6 +881,7 @@ class Session {
     this.alive = false;
     for (const fn of this.cleanups) { try { fn(); } catch { /* ignore */ } }
     clearTimeout(this.hintTimer);
+    clearInterval(this.cdTimer);
     this.stopAudio();
     this.post({ type: 'end' });
     const ch = this.channel;

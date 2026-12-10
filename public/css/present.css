@@ -217,3 +217,13 @@ dialog.pr-dlg.pr-lyrics-dlg { width: min(96vw, 920px); }
 .pr-lyrics-keep { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.4; cursor: pointer; }
 .pr-lyrics-keep input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); }
 @media (max-width: 720px) { .pr-lyrics { grid-template-columns: 1fr; } }
+
+/* ---- countdown (present/countdown.js) ---- */
+.stage-countdown { display: grid; justify-items: center; gap: .1em; }
+.stage-cd-label { font-size: .26em; font-weight: 600; letter-spacing: .02em; opacity: .9; }
+.stage-cd-time { font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: .01em; line-height: 1; }
+.pr-cd-pop { width: min(420px, calc(100vw - 32px)); display: grid; gap: 10px; }
+.pr-cd-note { margin: 0; font-size: 12.5px; color: var(--text-3); line-height: 1.45; }
+.pr-cd-mins { display: flex; flex-wrap: wrap; gap: 6px; }
+.pr-cd-pop .pr-end-btn { justify-self: start; }
+.pr-top .pr-cd-btn[aria-pressed="true"] { background: var(--accent); color: #000; }

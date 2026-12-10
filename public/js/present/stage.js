@@ -6,9 +6,10 @@
 // (public/js/backgrounds.js); blank and end slides are always black.
 import { h, clear } from '../ui.js';
 import { background, cleanStyle } from '../backgrounds.js';
+import { countdownText } from './countdown.js';
 
 // Largest font size per kind, as a fraction of the stage height, so short lines aren't huge.
-const CAP = { title: 0.13, song: 0.095, scripture: 0.075, text: 0.1 };
+const CAP = { title: 0.13, song: 0.095, scripture: 0.075, text: 0.1, countdown: 0.3 };
 
 const ro = typeof ResizeObserver !== 'undefined'
   ? new ResizeObserver((entries) => { for (const e of entries) fit(e.target); })
@@ -25,7 +26,20 @@ const lineEls = (lines, roman = null) => (Array.isArray(lines) ? lines : []).map
 });
 
 // Kinds of slide drawn over the chosen background; the others stay black.
-const ON_BACKGROUND = new Set(['title', 'song', 'scripture', 'text']);
+const ON_BACKGROUND = new Set(['title', 'song', 'scripture', 'text', 'countdown']);
+
+// Countdowns tick on one timer. Only the time's text changes (tabular figures, and the time
+// only gets shorter), so the fit made when it was drawn still holds.
+const ticking = new Set();
+let tickTimer = 0;
+function tick() {
+  for (const c of ticking) {
+    const el = c.isConnected ? c.querySelector(':scope > .stage-text .stage-cd-time') : null;
+    if (!el) { ticking.delete(c); continue; }
+    el.textContent = countdownText(Number(c.dataset.endsAt) - Date.now());
+  }
+  if (!ticking.size) { clearInterval(tickTimer); tickTimer = 0; }
+}
 
 /**
  * The background layer for a style: null for plain black, else an element filling its
@@ -48,11 +62,13 @@ export function backgroundLayer(style, { thumb = false } = {}) {
 
 /**
  * Render one slide into container (any sized element). slide null or kind 'blank' = black.
- * slide: { kind: 'title'|'song'|'scripture'|'text'|'blank'|'end', title?, lines?, label?, attribution?, sub?, roman? }
+ * slide: { kind: 'title'|'song'|'scripture'|'text'|'blank'|'end', title?, lines?, label?, attribution?, sub?, roman? },
+ * or { kind: 'countdown', endsAt, label } (present/countdown.js), which ticks by itself.
  * style: { bg, dim } (backgrounds.js), default plain black; thumb: use the small photograph.
  */
 export function renderSlide(container, slide, { style = null, thumb = false } = {}) {
-  const kind = ['title', 'song', 'scripture', 'text', 'end'].includes(slide?.kind) ? slide.kind : 'blank';
+  const kind = ['title', 'song', 'scripture', 'text', 'end', 'countdown'].includes(slide?.kind) ? slide.kind : 'blank';
+  ticking.delete(container);
   // Keep the same background element from slide to slide, so a photograph never flickers.
   const old = container.querySelector(':scope > .stage-bg');
   const fresh = style && ON_BACKGROUND.has(kind) ? backgroundLayer(style, { thumb }) : null;
@@ -79,6 +95,14 @@ export function renderSlide(container, slide, { style = null, thumb = false } = 
     if (slide.attribution) foot = h('div', { class: 'stage-foot stage-attr' }, slide.attribution);
   } else if (kind === 'text') {
     text = h('div', { class: 'stage-text stage-wrap' }, lineEls(slide.lines));
+  } else if (kind === 'countdown') {
+    const endsAt = Number(slide.endsAt) || 0;
+    container.dataset.endsAt = String(endsAt);
+    text = h('div', { class: 'stage-text stage-countdown' },
+      slide.label ? h('div', { class: 'stage-cd-label' }, String(slide.label)) : null,
+      h('div', { class: 'stage-line stage-cd-time' }, countdownText(endsAt - Date.now())));
+    ticking.add(container);
+    if (!tickTimer) tickTimer = setInterval(tick, 250);
   } else if (kind === 'end') {
     container.append(h('div', { class: 'stage-end' }, slide.title || ''));
   }

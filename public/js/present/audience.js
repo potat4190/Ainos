@@ -2,13 +2,14 @@
 // presenter sends over BroadcastChannel('ainos-present-' + sessionId). Navigation keys here
 // are sent back to the presenter, so a clicker plugged into the projector machine still works.
 // Everything received is rendered as text through h() (no HTML); a background is only
-// ever one of the known ids in backgrounds.js (cleanStyle).
+// ever one of the known ids in backgrounds.js (cleanStyle), a countdown only a time (cleanCountdown).
 import { h } from '../ui.js';
 import { t } from '../i18n.js';
 import { renderSlide } from './stage.js';
 import { cleanStyle, DEFAULT_STYLE } from '../backgrounds.js';
+import { cleanCountdown } from './countdown.js';
 
-const NAV_KEYS = new Set(['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Spacebar', 'ArrowLeft', 'ArrowUp', 'PageUp', 'Home', 'End', 'p', 'P', 'k', 'K', 'MediaPlayPause', 'b', 'B', '.']);
+const NAV_KEYS = new Set(['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Spacebar', 'ArrowLeft', 'ArrowUp', 'PageUp', 'Home', 'End', 'p', 'P', 'k', 'K', 'MediaPlayPause', 'b', 'B', '.', 'c', 'C']);
 const KINDS = new Set(['title', 'song', 'scripture', 'text', 'blank', 'end']);
 const MAX_SLIDES = 2001;
 
@@ -30,6 +31,7 @@ let connected = false;
 let ended = false;
 let style = DEFAULT_STYLE;
 let black = false;
+let countdown = null; // { endsAt, label }: shown instead of the slides
 
 const channel = sessionId && 'BroadcastChannel' in window ? new BroadcastChannel(`ainos-present-${sessionId}`) : null;
 const send = (msg) => { try { channel?.postMessage(msg); } catch { /* closed */ } };
@@ -43,7 +45,7 @@ const clean = (s) => {
 const clampIndex = (i) => Math.max(0, Math.min(slides.length - 1, Math.floor(Number(i)) || 0));
 
 function show() {
-  renderSlide(stage, black ? null : slides[index] || null, { style });
+  renderSlide(stage, black ? null : countdown ? { kind: 'countdown', ...countdown } : slides[index] || null, { style });
 }
 
 function updatePrompt() {
@@ -69,6 +71,7 @@ if (channel) {
       placed = !!m.placed;
       style = cleanStyle(m.style);
       black = m.black === true;
+      countdown = cleanCountdown(m.countdown);
       connected = true;
       ended = false;
       show();
@@ -78,6 +81,9 @@ if (channel) {
       show();
     } else if (m.type === 'style' && connected) {
       style = cleanStyle(m.style);
+      show();
+    } else if (m.type === 'countdown' && connected) {
+      countdown = cleanCountdown(m.countdown);
       show();
     } else if (m.type === 'black' && connected) {
       black = m.on === true;
