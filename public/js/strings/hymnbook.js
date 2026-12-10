@@ -43,6 +43,8 @@ export default {
     hbPubHidden: 'Hidden from listeners: no permission is recorded for this hymnbook.',
     hbPubShown: 'Public: every listener and church can read this hymnbook.',
     hbMakePublic: 'Make public…',
+    hbPubHeld: 'Show its {n} held hymns…',
+    hbPubHeld1: 'Show its 1 held hymn…',
     hbMakePrivate: 'Hide from listeners…',
     hbPubTitle: 'Make this hymnbook public',
     hbPubIntro: 'Every listener and church will be able to read its hymns, find them in search and put them on slides. Its hymns awaiting permission take the rights status you choose; restricted ones stay hidden.',

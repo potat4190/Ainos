@@ -87,9 +87,9 @@ export function flattenDeck(deck) {
 /**
  * Open the Present dialog for a deck: { title, items: [{ id, kind, title, slides, source, hasTimings }], style? }.
  * style: the setlist's background (else this device's last one); onStyle(style) runs when
- * Start is pressed with a different one (a setlist saves it). onKeepLyrics({ title, text, liveId,
- * afterItemId }): lyrics added during the presentation may also be kept (the church's
- * songs and the setlist); null when the user may not.
+ * Start is pressed with a different one (a setlist saves it). onKeepLyrics({ title, text,
+ * afterItemIds, liveId, memo }): lyrics added during the presentation may also be kept (the
+ * church's songs and the setlist); null when the user may not.
  */
 export function openPresentDialog(deck, { onStyle = null, onKeepLyrics = null } = {}) {
   if (active) active.end();
@@ -445,16 +445,19 @@ class Session {
     const blackBefore = this.black;
     if (this.where === 'screen') this.toggleBlack(true);
     const say = (msg, opts) => { if (this.where === 'presenter') toast(msg, opts); };
+    const memo = {}; // this dialog's: a retry after a failed keep reuses the song already saved
     addLyricsDialog({
       style: this.style,
       keepLabel: this.onKeepLyrics ? t('prLyricsKeep') : null,
       onAdd: async ({ title, text, where, show, keep }) => {
         if (!this.alive) return true;
         const cur = this.slides[this.index];
-        const afterItemId = where === 'end' || cur.kind === 'end' ? null : str(this.items[cur.itemIndex]?.id) || null;
-        const item = lyricsItem(title, text, `live-${++this.liveCount}`);
+        const afterItemIds = where === 'end' || cur.kind === 'end' ? [] : this.itemIdsBefore(this.index);
+        // Unique to this presentation: the setlist page keeps ids from one presentation to the next.
+        const item = lyricsItem(title, text, `live-${this.sessionId.slice(0, 8)}-${++this.liveCount}`);
         if (!this.fits(item)) throw new Error(t('prLyricsTooMany', { n: MAX_SLIDES })); // before keeping, so a retry makes no second song
-        if (keep && this.onKeepLyrics) await this.onKeepLyrics({ title: item.title, text, afterItemId, liveId: item.id }); // fails → the dialog shows why and stays
+        if (keep && this.onKeepLyrics) await this.onKeepLyrics({ title: item.title, text, afterItemIds, liveId: item.id, memo }); // fails → the dialog shows why and stays
+        if (!this.alive) return true; // ended while it saved
         const at = this.insertItem(item, where);
         say(keep ? t('prLyricsKept', { title: item.title }) : t('prLyricsAdded', { title: item.title }));
         if (show) this.go(at, { user: true });
@@ -473,16 +476,27 @@ class Session {
     });
   }
 
-  /**
-   * Put an item's slides into the running deck, after the current item's slides ('after') or
-   * before the end slide ('end'); the current slide stays where it is. Returns the index of
-   * the item's first slide, or -1 if it has none or the deck would be too long.
-   */
+  /** The ids of the items from slide i's item backwards, nearest first, each once. */
+  itemIdsBefore(i) {
+    const ids = [];
+    for (let k = this.group[i][1]; k >= 0; k--) {
+      const id = str(this.items[this.slides[k].itemIndex]?.id);
+      if (this.slides[k].itemIndex >= 0 && id && !ids.includes(id)) ids.push(id);
+    }
+    return ids;
+  }
+
   /** Whether an item's slides can go into the deck (it has some, and the deck stays within MAX_SLIDES). */
   fits(item) {
     const n = flattenDeck({ items: [item] }).length;
     return n > 0 && this.slides.length - 1 + n <= MAX_SLIDES;
   }
+
+  /**
+   * Put an item's slides into the running deck, after the current item's slides ('after') or
+   * before the end slide ('end'); the current slide stays where it is. Returns the index of
+   * the item's first slide, or -1 if it has none or the deck would be too long.
+   */
 
   insertItem(item, where = 'after') {
     if (!this.fits(item)) return -1;

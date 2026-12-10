@@ -84,6 +84,8 @@ async function main() {
     } finally { await store.close(); }
     return;
   }
+  // A church's own hymnal is that church's alone: publishing is for the catalog's.
+  if (pub && opt.org) throw new Error('--permission, --credit and --status are for the catalog\'s hymnals, not a church\'s own (--org)');
   const data = JSON.parse(fs.readFileSync(opt.file, 'utf8'));
   if (pub) {
     // Published at import: the given note and credit, and every hymn the file holds back for permission takes the status.
@@ -107,8 +109,12 @@ async function main() {
   if (opt.check){ console.log('Checked; nothing written (--check).'); return; }
   const store = await openStore({ write: true, yes: opt.yes });
   try {
-    const r = await importHymnal(store, data, { orgId: opt.org, keepStatus: opt.keepStatus });
+    const r = await importHymnal(store, data, { orgId: opt.org, keepStatus: opt.keepStatus, publish: !!pub });
     console.log(`Imported: ${r.added} added, ${r.updated} updated, ${r.removed} removed; ${r.pending} pending permission${opt.keepStatus ? ' (statuses kept)' : ''}.`);
+    if (r.keptRestricted) console.log(`${r.keptRestricted} restricted hymns stay restricted (only admin mode lifts that).`);
+    if (r.heldHidden) console.log('The hymnal is hidden (never made public, or hidden again) and stays hidden: the file\'s permission note was not used. To make it public, add --permission and --credit, or use admin mode.');
+    else if (r.wasPublic && !r.isPublic) console.log('Note: the hymnal was public and is now hidden (the file has no permission note). --keep-status keeps a note given in admin mode.');
+    else if (r.isPublic && r.pending && !pub) console.log(`Note: the hymnal is public but ${r.pending} of its hymns are pending permission (admins only). --publish ${r.id} --permission … --credit … clears them.`);
     // Hymns that kept pending_permission (--keep-status) are published too.
     if (pub && !opt.org && r.pending) {
       const p = await publishHymnal(store, r.id, pub);

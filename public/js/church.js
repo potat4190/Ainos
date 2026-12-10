@@ -284,30 +284,54 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
 
   // Lyrics added during a presentation, kept: one of the church's songs, put in this setlist
   // after the item that was showing (or at the end). Only for those who may edit both.
-  // liveId: the presentation's id for the added item, so lyrics added after it go after it here too.
-  const keepLyrics = can('song.edit') && can('setlist.edit') ? async ({ title, text, afterItemId, liveId = null }) => {
+  // afterItemIds: the presentation's items from the one showing backwards; the first this
+  // setlist knows is the place (lyrics added live and not kept aren't in it). liveId: the
+  // presentation's id for the added item, so lyrics added after it go after it here too.
+  // memo: one dialog's; a retry after a failure reuses the song (and place) already saved.
+  const keepLyrics = can('song.edit') && can('setlist.edit') ? async ({ title, text, afterItemIds = [], liveId = null, memo = {} }) => {
     try {
-      const song = await api.post(orgUrl(org.id, '/songs'), { title, text, language: hasDevanagari(text) ? 'ne' : org.default_language });
-      const items = [...setlist.items];
-      const id = afterItemId && idNow.has(afterItemId) ? idNow.get(afterItemId) : afterItemId;
-      const i = id ? items.findIndex((x) => x.id === id) : -1;
-      const at = i >= 0 ? i + 1 : items.length;
-      items.splice(at, 0, { kind: 'song', song_id: song.id });
-      await save(items);
-      if (liveId && setlist.items[at]?.song_id === song.id) idNow.set(liveId, setlist.items[at].id);
+      const key = `${title}\n${text}`;
+      if (memo.key !== key) Object.assign(memo, { key, songId: null, itemId: null });
+      memo.songId ||= (await api.post(orgUrl(org.id, '/songs'), { title, text, language: hasDevanagari(text) ? 'ne' : org.default_language })).id;
+      if (!memo.itemId) {
+        // The setlist as it is now (another page may have changed it), keeping a background still being saved.
+        const fresh = await api.get(orgUrl(org.id, `/setlists/${enc(setlist.id)}`));
+        if (styleTimer) fresh.style = setlist.style;
+        setlist = fresh;
+        const placed = setlist.items.find((x) => x.song_id === memo.songId); // an earlier try got this far
+        if (placed) memo.itemId = placed.id;
+        else {
+          const items = [...setlist.items];
+          let i = -1;
+          for (const a of afterItemIds) {
+            const id = idNow.has(a) ? idNow.get(a) : a;
+            i = id ? items.findIndex((x) => x.id === id) : -1;
+            if (i >= 0) break;
+          }
+          const at = i >= 0 ? i + 1 : items.length;
+          items.splice(at, 0, { kind: 'song', song_id: memo.songId });
+          await save(items);
+          memo.itemId = setlist.items.find((x) => x.song_id === memo.songId)?.id || null;
+        }
+      }
+      if (liveId && memo.itemId) idNow.set(liveId, memo.itemId);
     } catch (err) { throw new Error(errorText(err)); }
   } : null;
   // Words that aren't in any song yet, straight onto the screen: paste, then the Present dialog.
-  const lyricsBtn = can('projection.run') ? h('button', { type: 'button', class: 'btn btn-ghost ch-present-lyrics', onclick: () => addLyricsDialog({
-    heading: t('prPresentLyricsTitle'), place: false, style: setlist.style, submitLabel: t('prPresentLyricsNext'),
-    keepLabel: keepLyrics ? t('prLyricsKeep') : null,
-    onAdd: async ({ title, text, keep }) => {
-      const item = lyricsItem(title, text, 'lyrics');
-      if (keep) await keepLyrics({ title: item.title, text, afterItemId: null });
-      setTimeout(() => openPresentDialog({ title: item.title, items: [item], style: setlist.style }, { onKeepLyrics: keepLyrics }), 0);
-      return true;
-    },
-  }) }, icon('plus'), t('prPresentLyrics')) : null;
+  const presentLyrics = () => {
+    const memo = {}; // this dialog's (see keepLyrics)
+    addLyricsDialog({
+      heading: t('prPresentLyricsTitle'), place: false, style: setlist.style, submitLabel: t('prPresentLyricsNext'),
+      keepLabel: keepLyrics ? t('prLyricsKeep') : null,
+      onAdd: async ({ title, text, keep }) => {
+        const item = lyricsItem(title, text, `lyrics-${Date.now().toString(36)}`);
+        if (keep) await keepLyrics({ title: item.title, text, liveId: item.id, memo });
+        setTimeout(() => openPresentDialog({ title: item.title, items: [item], style: setlist.style }, { onKeepLyrics: keepLyrics }), 0);
+        return true;
+      },
+    });
+  };
+  const lyricsBtn = can('projection.run') ? h('button', { type: 'button', class: 'btn btn-ghost ch-present-lyrics', onclick: presentLyrics }, icon('plus'), t('prPresentLyrics')) : null;
 
   // The slides' background, saved with the setlist. Changes come quickly from a picker, so the save waits for a pause.
   let styleTimer = 0;
@@ -322,6 +346,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
         await api.patch(orgUrl(org.id, `/setlists/${enc(setlist.id)}`), { style });
         if (!quiet) toast(t('prBgSaved'));
       } catch (err) { toast(errorText(err), { error: true }); }
+      styleTimer = 0;
     }, 700);
   };
   const styleSwatch = h('span', { class: 'ch-bg-swatch' });
@@ -356,7 +381,9 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
   // presentation knows (its deck was fetched before) to the item's id now.
   const idNow = new Map();
   const save = async (items) => {
-    setlist = await api.put(orgUrl(org.id, `/setlists/${enc(setlist.id)}/items`), { items: items.map(itemBody) });
+    const next = await api.put(orgUrl(org.id, `/setlists/${enc(setlist.id)}/items`), { items: items.map(itemBody) });
+    if (styleTimer) next.style = setlist.style; // a background chosen a moment ago is still on its way
+    setlist = next;
     if (setlist.items.length === items.length) {
       const next = new Map(items.map((x, j) => [x.id, setlist.items[j].id]).filter(([a]) => a));
       for (const [k, v] of idNow) idNow.set(k, next.get(v) ?? null);

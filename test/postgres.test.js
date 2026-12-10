@@ -390,7 +390,7 @@ test('the hymnbook on Postgres: setlist items gain their script column, and a hy
   await pg.connectTo('app');
   const store = pgStore(pg);
   const file = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'hymnal-sample.json'), 'utf8'));
-  assert.deepEqual(await importHymnal(store, file, { now: 1 }), { id: 'sample-hymnal', name: file.name, hymns: 3, added: 3, updated: 0, removed: 0, pending: 0 });
+  assert.deepEqual(await importHymnal(store, file, { now: 1 }), { id: 'sample-hymnal', name: file.name, hymns: 3, added: 3, updated: 0, removed: 0, pending: 0, keptRestricted: 0, wasPublic: false, isPublic: true, heldHidden: false });
   const again = await importHymnal(store, { ...file, hymns: file.hymns.slice(0, 2) }, { now: 2 });
   assert.deepEqual([again.added, again.updated, again.removed], [0, 2, 1]);
   assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM hymnal_entries WHERE hymnal_id = 'sample-hymnal'"), 2);

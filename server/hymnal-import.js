@@ -174,9 +174,14 @@ export function checkHymnal(data, { orgId = null } = {}) {
  * (e.g. what admins cleared in admin mode); new hymns take the file's. A file
  * without a permission note then also leaves the hymnal's note, and the credit
  * of a hymnal made public in admin mode, as they are (publishHymnal).
- * → { id, name, hymns, added, updated, removed, pending }
+ * Without it, a hymn already restricted stays restricted all the same: only
+ * admin mode lifts that.
+ * publish: a hymnal that is already there but hidden (never made public, or
+ * hidden again, e.g. a takedown) takes the file's permission note only with
+ * this (the CLI's --permission); otherwise it stays hidden (heldHidden).
+ * → { id, name, hymns, added, updated, removed, pending, keptRestricted, wasPublic, isPublic, heldHidden }
  */
-export async function importHymnal(store, data, { orgId = null, now = Date.now(), keepStatus = false } = {}) {
+export async function importHymnal(store, data, { orgId = null, now = Date.now(), keepStatus = false, publish = false } = {}) {
   const { hymnal, hymns, problems } = checkHymnal(data, { orgId });
   if (problems.length) throw new HymnalFileError(problems);
   if (orgId !== null && !(await store.get('SELECT id FROM orgs WHERE id = ?', [orgId]))) throw new HymnalFileError([`No church with id ${orgId}`]);
@@ -184,10 +189,19 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
   let pending = 0;
   let updated = 0;
   let removed = 0;
+  let keptRestricted = 0;
+  let wasPublic = false;
+  let heldHidden = false;
   await store.tx(async (t) => {
-    const existing = await t.get('SELECT id, org_id FROM hymnals WHERE id = ?', [hymnal.id]);
+    const existing = await t.get('SELECT id, org_id, permission_note FROM hymnals WHERE id = ?', [hymnal.id]);
     if (existing && existing.org_id !== orgId) throw new HymnalFileError([`Hymnal ${hymnal.id} belongs to ${existing.org_id ? 'a church' : 'every church'}; import it the same way, or give the file another id`]);
-    if (existing && keepStatus && !hymnal.permission) {
+    wasPublic = !!existing?.permission_note?.trim();
+    // A hidden hymnal isn't made public again by the note in a file (it may have been taken down).
+    heldHidden = !!(existing && !wasPublic && hymnal.permission && !publish);
+    if (heldHidden) {
+      await t.run('UPDATE hymnals SET name = ?, language = ?, license = ?, license_url = ?, credit = ? WHERE id = ?',
+        [hymnal.name, hymnal.language, hymnal.license, hymnal.licenseUrl, hymnal.credit, hymnal.id]);
+    } else if (existing && keepStatus && !hymnal.permission) {
       // What admins decided in admin mode stays: the permission note and the
       // credit they gave when making the hymnal public (publishHymnal).
       await t.run('UPDATE hymnals SET name = ?, language = ?, license = ?, license_url = ?, credit = CASE WHEN permission_note IS NULL THEN ? ELSE credit END WHERE id = ?',
@@ -211,10 +225,10 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
 
     const own = orgId === null ? { sql: 'org_id IS NULL', params: [] } : { sql: 'org_id = ?', params: [orgId] };
     const ids = hymns.map((h) => hymnSongId(hymnal.id, h.number));
-    const have = new Set();
+    const have = new Map(); // song id → its copyright_status now
     for (let i = 0; i < ids.length; i += 500) {
       const part = ids.slice(i, i + 500);
-      for (const r of await t.all(`SELECT id FROM songs WHERE id IN (${inList(part)})`, part)) have.add(r.id);
+      for (const r of await t.all(`SELECT id, copyright_status FROM songs WHERE id IN (${inList(part)})`, part)) have.set(r.id, r.copyright_status);
     }
     const creditCols = ATTRIBUTION_FIELDS.join(', ');
     for (const h of hymns) {
@@ -223,7 +237,9 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
       const artist = h.author || h.credits.lyricist || '';
       const credits = ATTRIBUTION_FIELDS.map((c) => h.credits[c]);
       if (have.has(songId)) {
-        const fields = keepStatus ? ATTRIBUTION_FIELDS.filter((c) => c !== 'copyright_status') : ATTRIBUTION_FIELDS;
+        const stays = keepStatus || (have.get(songId) === 'restricted' && h.credits.copyright_status !== 'restricted');
+        if (stays && !keepStatus) keptRestricted++;
+        const fields = stays ? ATTRIBUTION_FIELDS.filter((c) => c !== 'copyright_status') : ATTRIBUTION_FIELDS;
         await t.run(`UPDATE songs SET title = ?, artist = ?, language = ?, org_id = ?, updated_at = ?, ${fields.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`,
           [h.title, artist, hymnal.language, orgId, now, ...fields.map((c) => h.credits[c]), songId]);
         // The hymnal's own rows only: a church's lyrics and arrangements of its hymns stay.
@@ -249,9 +265,10 @@ export async function importHymnal(store, data, { orgId = null, now = Date.now()
     pending = Number((await t.get(`SELECT count(*) AS n FROM hymnal_entries e JOIN songs s ON s.id = e.song_id
       WHERE e.hymnal_id = ? AND s.copyright_status = ?`, [hymnal.id, PENDING])).n);
     await audit(t, { orgId, action: 'hymnal.import', targetType: 'hymnal', targetId: hymnal.id,
-      details: { name: hymnal.name, license: hymnal.license, permission: !!hymnal.permission, hymns: hymns.length, added, updated, removed, pending, keep_status: keepStatus }, now });
+      details: { name: hymnal.name, license: hymnal.license, permission: !!hymnal.permission && !heldHidden, held_hidden: heldHidden, was_public: wasPublic, hymns: hymns.length, added, updated, removed, pending, kept_restricted: keptRestricted, keep_status: keepStatus }, now });
   });
-  return { id: hymnal.id, name: hymnal.name, hymns: hymns.length, added, updated, removed, pending };
+  const isPublic = heldHidden ? false : keepStatus && !hymnal.permission ? wasPublic : !!hymnal.permission;
+  return { id: hymnal.id, name: hymnal.name, hymns: hymns.length, added, updated, removed, pending, keptRestricted, wasPublic, isPublic, heldHidden };
 }
 
 /** The rights statuses a hymnal's held hymns may take when it is made public. */

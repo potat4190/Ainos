@@ -81,7 +81,7 @@ before(async () => {
   assert.equal((await weakAdmin.get('/api/me')).json.id, adminId + 1);
   listener = richClient(await signup(srv.base, 'pend-listener'));
   anon = richClient(client(srv.base));
-  assert.deepEqual(await importHymnal(store, pendingFile(), { now: 1 }), { id: 'test-pending', name: 'Test Pending Hymnal', hymns: 3, added: 3, updated: 0, removed: 0, pending: 3 });
+  assert.deepEqual(await importHymnal(store, pendingFile(), { now: 1 }), { id: 'test-pending', name: 'Test Pending Hymnal', hymns: 3, added: 3, updated: 0, removed: 0, pending: 3, keptRestricted: 0, wasPublic: false, isPublic: false, heldHidden: false });
   assert.equal((await importHymnal(store, mixedFile(), { now: 1 })).pending, 1);
   // A recording on an open hymn and on a held one (GET /api/sources/:id).
   const track = (await store.get('SELECT id FROM tracks ORDER BY id LIMIT 1')).id;
@@ -467,7 +467,30 @@ test('making a hymnbook public: admin mode only, a catalog hymnbook, a permissio
   assert.ok(await store.get("SELECT 1 AS x FROM audit_log WHERE action = 'hymnal.unpublish' AND target_id = 'test-pending'"));
   assert.equal((await admin.get('/api/hymnals/test-pending')).json.public, false, 'admin mode still reads it');
 
+  // A takedown holds: re-importing a file that carries a permission note leaves it hidden,
+  // unless publishing is asked for (the CLI's --permission). Audited either way.
+  const noted = () => ({ ...pendingFile(), copyright_status: 'committee_attributed', permission: 'Old note from the file, before the takedown.' });
+  const again = await importHymnal(store, noted(), { now: 6 });
+  assert.deepEqual([again.heldHidden, again.wasPublic, again.isPublic], [true, false, false]);
+  assert.equal((await store.get("SELECT permission_note FROM hymnals WHERE id = 'test-pending'")).permission_note, null);
+  assert.equal((await listener.get('/api/hymnals/test-pending/hymns/1')).status, 404, 'still hidden after a re-import');
+  noLeaks(await listener.get(`/api/search?q=${MARK.p1}`), 'search after a re-import');
+  const held = JSON.parse((await store.get("SELECT details FROM audit_log WHERE action = 'hymnal.import' AND target_id = 'test-pending' ORDER BY created_at DESC LIMIT 1")).details);
+  assert.deepEqual([held.held_hidden, held.permission], [true, false]);
+  // A restricted hymn stays restricted on a plain re-import: only admin mode lifts that.
+  await store.run("UPDATE songs SET copyright_status = 'restricted' WHERE id = ?", [P[2]]);
+  const pub = await importHymnal(store, noted(), { now: 7, publish: true });
+  assert.deepEqual([pub.heldHidden, pub.isPublic, pub.keptRestricted], [false, true, 1]);
+  assert.equal((await store.get('SELECT copyright_status FROM songs WHERE id = ?', [P[2]])).copyright_status, 'restricted');
+  assert.deepEqual((await statuses()).sort(), ['committee_attributed', 'committee_attributed', 'restricted']);
+  assert.equal((await listener.get('/api/hymnals/test-pending/hymns/1')).status, 200, 'published on purpose');
+  assert.equal((await listener.get('/api/hymnals/test-pending/hymns/3')).status, 404, 'the restricted one stays out');
+  // A public book re-imported from a file without a note is hidden (the file says so), and says it was public.
+  const plain = await importHymnal(store, pendingFile(), { now: 8 });
+  assert.deepEqual([plain.wasPublic, plain.isPublic, plain.heldHidden], [true, false, false]);
+
   // Back as the other tests found it: every hymn pending, no note.
+  await store.run("UPDATE songs SET copyright_status = 'pending_permission' WHERE id = ?", [P[2]]);
   await importHymnal(store, pendingFile(), { now: 5 });
   assert.deepEqual(await statuses(), ['pending_permission', 'pending_permission', 'pending_permission']);
   await admin.del('/api/admin/verify');

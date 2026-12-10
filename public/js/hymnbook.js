@@ -93,8 +93,11 @@ function publishCard(app, book) {
     await onStart(app);
     app.route();
   });
+  // A public hymnbook can still hold hymns back (added later, awaiting permission): the same dialog clears them.
+  const held = book.public ? (book.entries || []).filter((e) => e.status === 'pending_permission').length : 0;
   return h('div', { class: 'box hb-admin hb-publish' },
     h('p', { class: 'small' }, book.public ? null : h('span', { class: 'pending-badge' }, t('hbNotPublic')), book.public ? null : ' ', t(book.public ? 'hbPubShown' : 'hbPubHidden')),
+    held ? h('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: makePublic }, t(held === 1 ? 'hbPubHeld1' : 'hbPubHeld', { n: held })) : null,
     h('button', { type: 'button', class: `btn btn-sm ${book.public ? 'btn-ghost' : 'btn-primary'}`, onclick: book.public ? makePrivate : makePublic }, t(book.public ? 'hbMakePrivate' : 'hbMakePublic')));
 }
 
