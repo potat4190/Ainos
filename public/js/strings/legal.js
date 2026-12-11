@@ -17,6 +17,7 @@ export default {
     attrCommitteeNoSource: 'Credited to the hymnal’s publishing committee',
     attrLicensed: 'Used by permission',
     attrRestricted: 'Rights not yet cleared: hidden from listeners until they are',
+    attrPending: 'Awaiting permission from the rights holders: shown to admins only',
     attrNivNotice: 'Scripture quotations taken from The Holy Bible, New International Version® NIV®. Copyright © 1973, 1978, 1984, 2011 by Biblica, Inc.™ Used by permission. All rights reserved worldwide.',
     attrReport: 'Copyright and takedown',
 
@@ -33,6 +34,9 @@ export default {
     legalCreditScripture: 'Bible passages come from YouVersion, each with its version’s copyright line, or from the World English Bible, which is in the public domain. Excerpts from the New International Version carry Biblica’s notice:',
     legalCreditYouTube: 'YouTube videos play in YouTube’s own player, with the title and channel YouTube gives them, and stay with their owners.',
     legalCreditChurch: 'Words a church adds for its own songs are seen only by that church, under its own license (such as CCLI).',
+    legalCreditBackgrounds: 'The photographs offered as slide backgrounds come from Wikimedia Commons, where their photographers dedicated them to the public domain (CC0 1.0). With thanks to them:',
+    legalPhotoBy: 'photograph by {author}',
+    legalPhotoAnon: 'photographer not named',
     legalTakedownTitle: 'Corrections and takedown requests',
     legalTakedownWho: 'If you wrote, translated or publish words shown in Ainos, or you speak for the {book} committee, you can ask us to correct a credit or to take the words down.',
     legalTakedownHow: 'Email us and tell us:',

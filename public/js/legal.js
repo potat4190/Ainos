@@ -5,6 +5,7 @@
 // signed in or not, at /legal.html (legal-page.js), from the same content.
 import { h } from './ui.js';
 import { t } from './i18n.js';
+import { PHOTOS } from './backgrounds.js';
 
 /** Where corrections and takedown requests go. */
 export const RIGHTS_CONTACT = 'rshrestha2@albany.edu';
@@ -37,7 +38,11 @@ export function legalContent() {
         h('li', {}, t('legalCreditPublicDomain')),
         h('li', {}, t('legalCreditScripture'), h('p', { class: 'legal-notice' }, t('attrNivNotice'))),
         h('li', {}, t('legalCreditYouTube')),
-        h('li', {}, t('legalCreditChurch')))),
+        h('li', {}, t('legalCreditChurch')),
+        h('li', {}, t('legalCreditBackgrounds'),
+          h('ul', { class: 'legal-sublist' }, PHOTOS.map((b) => h('li', {},
+            h('a', { href: b.source, target: '_blank', rel: 'noopener noreferrer' }, t(b.nameKey)),
+            ` · ${b.author ? t('legalPhotoBy', { author: b.author }) : t('legalPhotoAnon')} · ${b.license}`)))))),
 
     h('section', { 'aria-labelledby': 'legal-takedown', class: 'legal-takedown' },
       h('h2', { id: 'legal-takedown' }, t('legalTakedownTitle')),

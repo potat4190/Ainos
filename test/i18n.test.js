@@ -39,3 +39,18 @@ test('UI copy carries no "Christian" adjectives', async () => {
   const editorial = i18n.slice(i18n.indexOf('const EDITORIAL_I18N'), i18n.indexOf('const GENRE_I18N'));
   assert.doesNotMatch(editorial, adjective, 'editorial playlist names and descriptions');
 });
+
+// A key that isn't there shows itself on screen ("prKeysClose"), so every literal t('…') used
+// in the browser code must exist. Keys built at run time (t(`${x}Help`)) aren't checked here.
+test('every literal t() key used in public/js exists in English', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const root = new URL('../public/js/', import.meta.url);
+  const files = fs.readdirSync(root, { recursive: true }).filter((f) => String(f).endsWith('.js')).map(String);
+  const missing = [];
+  for (const f of files) {
+    const src = fs.readFileSync(new URL(f.split(path.sep).join('/'), root), 'utf8');
+    for (const m of src.matchAll(/\bt\(\s*'([A-Za-z0-9_]+)'/g)) if (!(m[1] in STRINGS.en)) missing.push(`${f}: ${m[1]}`);
+  }
+  assert.deepEqual(missing, []);
+});

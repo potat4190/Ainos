@@ -21,7 +21,7 @@ import { thumbnailUrl } from '../server/youtube.js';
 import { deleteAccount } from '../server/account-routes.js';
 import { importHymnal, removeHymnal, hymnSongId } from '../server/hymnal-import.js';
 import { ATTRIBUTION_FIELDS } from '../server/attribution.js';
-import { songOpen } from '../server/hymnals.js';
+import { songOpen, userHymnals, hymnalEntries } from '../server/hymnals.js';
 import { parseHymnLinks, linkHymns } from '../server/hymn-links.js';
 import { Catalog } from '../server/catalog.js';
 import { createSearch } from '../server/search.js';
@@ -390,7 +390,7 @@ test('the hymnbook on Postgres: setlist items gain their script column, and a hy
   await pg.connectTo('app');
   const store = pgStore(pg);
   const file = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'hymnal-sample.json'), 'utf8'));
-  assert.deepEqual(await importHymnal(store, file, { now: 1 }), { id: 'sample-hymnal', name: file.name, hymns: 3, added: 3, updated: 0, removed: 0 });
+  assert.deepEqual(await importHymnal(store, file, { now: 1 }), { id: 'sample-hymnal', name: file.name, hymns: 3, added: 3, updated: 0, removed: 0, pending: 0, keptRestricted: 0, wasPublic: false, isPublic: true, heldHidden: false });
   const again = await importHymnal(store, { ...file, hymns: file.hymns.slice(0, 2) }, { now: 2 });
   assert.deepEqual([again.added, again.updated, again.removed], [0, 2, 1]);
   assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM hymnal_entries WHERE hymnal_id = 'sample-hymnal'"), 2);
@@ -456,6 +456,52 @@ test('hymn credits on an existing database: the songs columns arrive with their 
   await pg.connectTo('owner');
   assert.deepEqual(await credits(1), one);
   assert.deepEqual(await credits(2), two);
+  await pg.connectTo('app');
+  await removeHymnal(pgStore(pg), 'sample-hymnal');
+});
+
+test('pending permission on an existing database: the status check gains it, sessions gain admin_verified_at, and only admin mode reads pending hymns', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  // A database from before: the four statuses, and no admin mode on sessions.
+  const statusChecks = async () => (await rows(pg, "SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'songs'::regclass AND contype = 'c'"))
+    .filter((r) => r.def.includes('copyright_status'));
+  for (const c of await statusChecks()) await pg.db.exec(`ALTER TABLE songs DROP CONSTRAINT ${c.conname}`);
+  await pg.db.exec(`ALTER TABLE songs ADD CONSTRAINT songs_copyright_status_check CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted'));
+    ALTER TABLE sessions DROP COLUMN admin_verified_at`);
+  const someSong = (await rows(pg, 'SELECT id FROM songs WHERE org_id IS NULL ORDER BY id LIMIT 1'))[0].id;
+  await pg.db.query("UPDATE songs SET copyright_status = 'licensed' WHERE id = $1", [someSong]);
+  await assert.rejects(pg.db.query("UPDATE songs SET copyright_status = 'pending_permission' WHERE id = $1", [someSong]), /check constraint/);
+  await pg.db.exec(SCHEMA);
+  await pg.db.exec(SCHEMA);
+  const checks = await statusChecks();
+  assert.equal(checks.length, 1, checks.map((c) => c.def).join('\n'));
+  assert.ok(['public_domain', 'committee_attributed', 'licensed', 'restricted', 'pending_permission'].every((s) => checks[0].def.includes(s)), checks[0].def);
+  assert.equal((await rows(pg, 'SELECT copyright_status FROM songs WHERE id = $1', [someSong]))[0].copyright_status, 'licensed', 'statuses kept');
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_name = 'sessions' AND column_name = 'admin_verified_at'"), 1);
+
+  // As the app's role: an import of pending hymns without a permission note, then who sees what.
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  const file = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'hymnal-sample.json'), 'utf8'));
+  delete file.permission;
+  file.copyright_status = 'pending_permission';
+  assert.equal((await importHymnal(store, file, { now: 1 })).pending, 3);
+  assert.deepEqual(await userHymnals(store, []), [], 'listeners: no hymnal');
+  const asAdmin = await userHymnals(store, [], { admin: true });
+  assert.deepEqual(asAdmin.map((h) => [h.id, h.entries, h.pending, h.public]), [['sample-hymnal', 3, 3, false]]);
+  assert.deepEqual((await hymnalEntries(store, 'sample-hymnal')).length, 0);
+  assert.deepEqual((await hymnalEntries(store, 'sample-hymnal', { admin: true })).map((e) => e.status), ['pending_permission', 'pending_permission', 'pending_permission']);
+  const held = [1, 2, 5].map((n) => hymnSongId('sample-hymnal', n));
+  assert.deepEqual(await rows(pg, toPg(`SELECT s.id FROM songs s WHERE s.id = ANY(?) AND ${songOpen('s', []).sql}`), [held]), []);
+  const { search } = createSearch({ store, catalog: new Catalog(store) });
+  for (const q of ['नमुना', 'पहिलो पदको', '1']) {
+    const found = await search(q, { id: 0, username: 'nobody' });
+    assert.ok(![...found.songs.items, ...found.songbook.items].some((s) => held.includes(s.id)), `not found by search "${q}"`);
+  }
+  await pg.connectTo('owner');
+  await assert.rejects(pg.db.query("UPDATE songs SET copyright_status = 'pending' WHERE id = $1", [hymnSongId('sample-hymnal', 1)]), /check constraint/);
   await pg.connectTo('app');
   await removeHymnal(pgStore(pg), 'sample-hymnal');
 });
@@ -687,6 +733,25 @@ test('a generated file that lost a table’s rows does not wipe the lyrics', { s
   const r = await seed(pg, broken);
   assert.equal(r.synced.deleted, 0);
   assert.equal(await count(pg, 'SELECT COUNT(*) AS n FROM song_sections'), before);
+});
+
+test('slide backgrounds on an existing database: setlists gain slide_style, and the app role saves one', { skip: SKIP }, async () => {
+  const pg = await newDatabase();
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  await pg.db.exec('ALTER TABLE setlists DROP COLUMN slide_style');
+  await pg.db.exec(SCHEMA);
+  await pg.db.exec(SCHEMA);
+  assert.equal(await count(pg, "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_name = 'setlists' AND column_name = 'slide_style'"), 1);
+  await pg.connectTo('app');
+  const store = pgStore(pg);
+  await store.run("INSERT INTO orgs (id, name, default_language, created_by, created_at) VALUES ('bg-org', 'Background Chapel', 'en', 1, 1)");
+  await store.run("INSERT INTO setlists (id, org_id, name, service_date, slide_style, created_by, updated_at) VALUES ('bg-set', 'bg-org', 'Sunday', NULL, ?, NULL, 1)", ['{"bg":"candle","dim":"strong"}']);
+  assert.equal((await store.get("SELECT slide_style FROM setlists WHERE id = 'bg-set'")).slide_style, '{"bg":"candle","dim":"strong"}');
+  // A deploy leaves it alone.
+  await seed(pg, full);
+  await pg.connectTo('owner');
+  assert.equal((await rows(pg, "SELECT slide_style FROM setlists WHERE id = 'bg-set'"))[0].slide_style, '{"bg":"candle","dim":"strong"}');
 });
 
 test('CI runs these tests instead of skipping them', { skip: !process.env.CI && 'not in CI' }, () => {

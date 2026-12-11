@@ -315,6 +315,8 @@ dialog h2 { margin-bottom: 16px; }
 .field input, .field textarea, .field select { background: var(--panel-3); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font-weight: 400; }
 .field textarea { min-height: 80px; resize: vertical; }
 .field-help { font-weight: 400; }
+.field-check label { display: flex; align-items: flex-start; gap: 10px; font-weight: 500; line-height: 1.4; cursor: pointer; }
+.field-check input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); }
 .dialog-intro { margin: -8px 0 16px; }
 .dialog-wide { width: min(94vw, 640px); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
@@ -630,6 +632,18 @@ dialog h2 { margin-bottom: 16px; }
 .attribution a:hover { color: var(--text); }
 .attribution .attr-credit { margin: 4px 0; color: inherit; font-size: inherit; }
 .hb-foot .attribution { margin-top: 0; padding-top: 0; border-top: 0; }
+
+/* Admin mode (admin-mode.js): marks on hymns only an admin can see, and the
+   rights-status control. Subtle amber, so they read as a note, not an alarm. */
+.pending-badge { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; border: 1px solid rgba(245, 165, 36, .45); background: rgba(245, 165, 36, .1); color: #f5c56b; font-size: 11.5px; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+.pending-badge-sm { padding: 0 7px; font-size: 10.5px; }
+.hb-badge-row { margin-top: 8px; }
+.hb-entry .pending-badge { margin-left: auto; flex: none; }
+.hb-admin { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; max-width: 720px; margin: 8px 0 12px; padding: 12px 14px; }
+.hb-admin p { margin: 0; }
+.hb-admin-note { justify-content: flex-start; }
+.hb-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
+.hb-status-select { max-width: 100%; }
 .lyrics .attribution { margin: 32px 8px 0; font-size: 12px; }
 
 /* Copyright, attribution and takedown (legal.js): #/legal and /legal.html. */
@@ -647,3 +661,5 @@ dialog h2 { margin-bottom: 16px; }
 .legal-page { max-width: 760px; margin: 0 auto; padding: 24px 20px 64px; }
 .legal-brand { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
 .legal-home { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; letter-spacing: -.02em; }
+.legal-sublist { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+.legal-sublist li { margin-bottom: 2px; }

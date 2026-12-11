@@ -19,6 +19,7 @@ import { songLanguage, SONG_LANGUAGES, UI_LANGUAGE } from './languages.js';
 import { visibleHymnals, orgHymnal, hymnalEntries, slideHymns, hymnalCredit, songOpen } from './hymnals.js';
 import { deleteOrg } from './org-wipe.js';
 import { SCRIPTS } from '../public/js/translit.js';
+import { parseStyle } from '../public/js/backgrounds.js';
 import { songSlides, songOptions } from './church-songs.js';
 import { LIMITS, bad, notFound, idParam, optionalId, splitLines, firstLine, parseJson } from './church-common.js';
 
@@ -342,10 +343,13 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
 
   /** The setlist row, found by id AND org, or 404. */
   async function setlistRow(q, orgId, id) {
-    const row = await q.get('SELECT id, name, service_date, updated_at FROM setlists WHERE id = ? AND org_id = ?', [idParam(id, 'Setlist not found'), orgId]);
+    const row = await q.get('SELECT id, name, service_date, slide_style, updated_at FROM setlists WHERE id = ? AND org_id = ?', [idParam(id, 'Setlist not found'), orgId]);
     if (!row) throw notFound('Setlist not found');
     return row;
   }
+
+  /** A setlist's saved slide background ({ bg, dim }, public/js/backgrounds.js), or null for plain black. */
+  const storedStyle = (v) => (v ? parseStyle(parseJson(v, null)) : null);
 
   /** A setlist with its items, each with a title to show. */
   async function setlistDto(orgId, id) {
@@ -364,7 +368,7 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
     // What each song offers the editor's options dialog: its arrangements and recordings.
     const options = await songOptions(store, catalog, orgId, [...songs.keys()]);
     return {
-      id: s.id, name: s.name, service_date: s.service_date, updated_at: Number(s.updated_at),
+      id: s.id, name: s.name, service_date: s.service_date, updated_at: Number(s.updated_at), style: storedStyle(s.slide_style),
       items: items.map((i) => {
         const song = i.song_id ? songs.get(i.song_id) : null;
         const title = i.kind === 'song' ? song?.title ?? '' : i.kind === 'scripture' ? referenceName(i.usfm_ref) : i.kind === 'text' ? firstLine(i.text) : '';
@@ -412,7 +416,13 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
     const set = {};
     if ('name' in body) set.name = str(body.name, { name: 'name', min: 1, max: 100 });
     if ('service_date' in body) set.service_date = serviceDate(body.service_date);
-    if (!Object.keys(set).length) throw bad('Nothing to change: send name or service_date');
+    // The slides' background: { bg, dim } from public/js/backgrounds.js, or null for plain black.
+    if ('style' in body) {
+      const style = body.style === null ? null : parseStyle(body.style);
+      if (body.style !== null && !style) throw bad('style must be { bg, dim } with a known background');
+      set.slide_style = style ? JSON.stringify(style) : null;
+    }
+    if (!Object.keys(set).length) throw bad('Nothing to change: send name, service_date or style');
     await setlistLimit(user);
     await orgTx(store, user, m.org_id, 'setlist.edit', async (t) => {
       const before = await setlistRow(t, m.org_id, params.id);
@@ -420,7 +430,7 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
       await t.run(`UPDATE setlists SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ? AND org_id = ?`,
         [...cols.map((c) => set[c]), Date.now(), before.id, m.org_id]);
       await audit(t, { orgId: m.org_id, userId: user.id, action: 'setlist.update', targetType: 'setlist', targetId: before.id,
-        details: { before: { name: before.name, service_date: before.service_date }, after: set } });
+        details: { before: Object.fromEntries(cols.map((c) => [c, before[c] ?? null])), after: set } });
     });
     sendJson(res, 200, await setlistDto(m.org_id, params.id));
   }));
@@ -537,6 +547,6 @@ export function register({ r, store, auth, catalog, scripture, clientIp, isSecur
         items.push({ ...base, slides: [{ id: `blank-${i}`, label: 'blank', lines: [] }] });
       }
     }
-    sendJson(res, 200, { setlist: { id: s.id, name: s.name, service_date: s.service_date }, items });
+    sendJson(res, 200, { setlist: { id: s.id, name: s.name, service_date: s.service_date }, style: s.style, items });
   }));
 }

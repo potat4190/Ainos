@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
-  demo_role  TEXT  -- the church demo's "Viewing as" role, for this session only (spec 5.7)
+  demo_role  TEXT, -- the church demo's "Viewing as" role, for this session only (spec 5.7)
+  admin_verified_at INTEGER -- when a catalog admin last re-entered their password here (server/admin.js admin mode)
 );
 CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
 
@@ -223,7 +224,7 @@ CREATE TABLE IF NOT EXISTS songs (
   category            TEXT,  -- bhajan, korus or scripture
   lyricist            TEXT,
   translator          TEXT,
-  copyright_status    TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted')),
+  copyright_status    TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted', 'pending_permission')),
   copyright_holder    TEXT,
   scripture_reference TEXT   -- e.g. "Matt. 6:9-13" or "मत्ती ६:९-१३"
 );
@@ -415,6 +416,7 @@ CREATE TABLE IF NOT EXISTS setlists (
   org_id       TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   name         TEXT NOT NULL,
   service_date TEXT,
+  slide_style  TEXT,  -- the slides' background as JSON { bg, dim } (public/js/backgrounds.js); NULL = plain black
   created_by   INTEGER,
   updated_at   INTEGER NOT NULL
 );
@@ -469,6 +471,7 @@ function migrate(db) {
     db.exec('DROP TABLE search_fts');
   }
   if (!columns(db, 'sessions').includes('demo_role')) db.exec('ALTER TABLE sessions ADD COLUMN demo_role TEXT');
+  if (!columns(db, 'sessions').includes('admin_verified_at')) db.exec('ALTER TABLE sessions ADD COLUMN admin_verified_at INTEGER');
 
   // The app fills in folded for these rows when it starts (Catalog.foldMissing).
   if (!columns(db, 'search_index').includes('folded')) db.exec("ALTER TABLE search_index ADD COLUMN folded TEXT NOT NULL DEFAULT ''");
@@ -478,7 +481,18 @@ function migrate(db) {
   // A hymn's credits (server/attribution.js). Older rows keep NULLs and get their defaults when read.
   const songCols = columns(db, 'songs');
   for (const c of ['hymnal_source', 'hymn_number', 'category', 'lyricist', 'translator', 'copyright_holder', 'scripture_reference']) if (!songCols.includes(c)) db.exec(`ALTER TABLE songs ADD COLUMN ${c} TEXT`);
-  if (!songCols.includes('copyright_status')) db.exec("ALTER TABLE songs ADD COLUMN copyright_status TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted'))");
+  if (!songCols.includes('copyright_status')) db.exec("ALTER TABLE songs ADD COLUMN copyright_status TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted', 'pending_permission'))");
+  // pending_permission (admin-only until cleared) joined the statuses. SQLite can't change a
+  // column's CHECK, so the column is made again with the new one and its values copied over.
+  const songsSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'songs'").get().sql;
+  if (!songsSql.includes('pending_permission')) {
+    tx(db, () => db.exec(`
+      ALTER TABLE songs ADD COLUMN copyright_status_v2 TEXT CHECK (copyright_status_v2 IN ('public_domain', 'committee_attributed', 'licensed', 'restricted', 'pending_permission'));
+      UPDATE songs SET copyright_status_v2 = copyright_status;
+      ALTER TABLE songs DROP COLUMN copyright_status;
+      ALTER TABLE songs RENAME COLUMN copyright_status_v2 TO copyright_status;`));
+  }
+  if (!columns(db, 'setlists').includes('slide_style')) db.exec('ALTER TABLE setlists ADD COLUMN slide_style TEXT');
   if (!columns(db, 'setlist_items').includes('script'))db.exec("ALTER TABLE setlist_items ADD COLUMN script TEXT CHECK (script IN ('devanagari', 'roman', 'both'))");
   // Playlists hold YouTube videos too. track_id was NOT NULL, so the table is
   // made again (SQLite can't drop that); entries keep their ids and positions.

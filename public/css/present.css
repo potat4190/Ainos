@@ -136,6 +136,19 @@ body:has(.pr-overlay) .toasts { bottom: 24px; }
 }
 .pr-idle, .pr-idle * { cursor: none; }
 
+/* ---- the stage display (present.html?view=stage): this slide large, the next one below, the time ---- */
+.pr-stage-view { display: grid; grid-template-rows: auto 1fr 32%; }
+.pr-sv-top { display: flex; align-items: center; gap: 2vw; padding: 1.4vh 2.5vw; font-size: max(14px, 3.4vh); color: #bdbdbd; border-bottom: 1px solid #262626; }
+.pr-sv-state { font-weight: 700; color: #1ed760; }
+.pr-sv-state.off { color: #ff8a8a; }
+.pr-sv-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.pr-sv-clock { font-weight: 800; color: #fff; font-variant-numeric: tabular-nums; }
+.pr-sv-now { position: relative; min-height: 0; }
+.pr-sv-next-wrap { position: relative; min-height: 0; border-top: 2px solid #333; }
+.pr-sv-next { position: absolute; inset: 0; }
+.pr-sv-next .stage-text, .pr-sv-next .stage-foot { color: #9d9d9d; }
+.pr-sv-next-label { position: absolute; z-index: 2; left: 2.5vw; top: 1vh; font-size: max(12px, 2.4vh); font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #6f6f6f; }
+
 /* A tap-synced YouTube song in automatic mode: YouTube's player, always visible (spec 6.5). */
 .pr-yt { border-radius: 10px; overflow: hidden; background: #000; }
 .pr-yt[hidden] { display: none; }
@@ -149,3 +162,107 @@ body:has(.pr-overlay) .toasts { bottom: 24px; }
 .stage-title-roman { font-size: .5em; margin-top: .3em; }
 /* A hymnal's credit on its title slide wraps rather than being cut short. */
 .stage[data-kind="title"] .stage-foot { white-space: normal; text-wrap: balance; letter-spacing: .01em; font-weight: 500; }
+
+/* ---- backgrounds (public/js/backgrounds.js): a colour, or a photograph under a scrim ----
+   Blank and end slides stay pure black (stage.js draws no layer for them). */
+.stage-bg { position: absolute; inset: 0; z-index: 0; background: #000; pointer-events: none; }
+.stage-bg-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.stage-scrim { position: absolute; inset: 0; background: rgb(0 0 0 / .45); }
+.stage-scrim[data-dim="light"] { background: rgb(0 0 0 / .25); }
+.stage-scrim[data-dim="strong"] { background: rgb(0 0 0 / .65); }
+.stage-text, .stage-foot, .stage-end { z-index: 1; }
+.stage.on-photo .stage-text { text-shadow: 0 .04em .22em rgb(0 0 0 / .85), 0 0 .06em rgb(0 0 0 / .7); }
+.stage.on-photo .stage-foot { color: #e8e8e8; text-shadow: 0 1px 4px rgb(0 0 0 / .95); }
+.stage.on-photo .stage-sub, .stage.on-photo .stage-roman { color: #e4e4e4; }
+.stage.on-color .stage-foot { color: #c4c4c4; }
+.stage-bg[data-bg="midnight"] { background: radial-gradient(ellipse at 50% 30%, #1d3263 0%, #0c1631 55%, #050912 100%); }
+.stage-bg[data-bg="royal"] { background: radial-gradient(ellipse at 50% 30%, #4b2873 0%, #27133f 55%, #12081f 100%); }
+.stage-bg[data-bg="wine"] { background: radial-gradient(ellipse at 50% 30%, #6e1b2c 0%, #3b0c18 55%, #1a050a 100%); }
+.stage-bg[data-bg="forest"] { background: radial-gradient(ellipse at 50% 30%, #1e5039 0%, #0e2b1e 55%, #06140d 100%); }
+.stage-bg[data-bg="slate"] { background: radial-gradient(ellipse at 50% 30%, #3b4756 0%, #1f2631 55%, #0d1117 100%); }
+.stage-bg[data-bg="chroma"] { background: #00b140; } /* broadcast green, one flat colour so it keys out cleanly */
+.stage.on-color:has(> .stage-bg[data-bg="chroma"]) .stage-foot { color: #fff; }
+
+/* Lower third (style pos 'lower'): the words at the foot of the screen, e.g. over a camera
+   picture in a live stream; a photograph darkens towards the bottom instead of all over. */
+.stage.pos-lower .stage-text { top: auto; bottom: 5%; translate: -50% 0; }
+.stage.pos-lower.has-foot .stage-text { top: auto; bottom: 9.5%; }
+.stage.pos-lower .stage-foot { bottom: 2.5%; }
+.stage.pos-lower .stage-scrim { background: linear-gradient(to bottom, rgb(0 0 0 / 0) 35%, rgb(0 0 0 / .8) 80%); }
+.stage.pos-lower .stage-scrim[data-dim="light"] { background: linear-gradient(to bottom, rgb(0 0 0 / 0) 45%, rgb(0 0 0 / .6) 85%); }
+.stage.pos-lower .stage-scrim[data-dim="strong"] { background: linear-gradient(to bottom, rgb(0 0 0 / .15) 25%, rgb(0 0 0 / .9) 75%); }
+
+/* The church page's slide thumbnails over the setlist's background. */
+.ch-screen { position: relative; }
+.ch-screen > :not(.stage-bg) { position: relative; z-index: 1; }
+.ch-screen.on-photo { text-shadow: 0 1px 6px rgb(0 0 0 / .9); }
+
+/* ---- background picker ---- */
+.bg-picker { display: grid; gap: 10px; }
+.bg-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.bg-swatch {
+  position: relative; display: block; padding: 0; border: 2px solid transparent; border-radius: 8px; background: none;
+  cursor: pointer; text-align: left; color: var(--text-2);
+}
+.bg-swatch:hover { border-color: var(--text-3); }
+.bg-swatch:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.bg-swatch.selected { border-color: var(--accent); }
+.bg-swatch-screen { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: #000; box-shadow: 0 0 0 1px rgb(255 255 255 / .1); }
+.bg-swatch-screen > .bg-swatch-aa { position: relative; z-index: 1; color: #fff; font-weight: 700; font-size: 15px; text-shadow: 0 1px 4px rgb(0 0 0 / .8); }
+.bg-swatch-name { display: block; padding: 3px 2px 0; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bg-swatch.selected .bg-swatch-name { color: var(--text); }
+.bg-dim { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); }
+.bg-dim[hidden] { display: none; }
+.bg-seg { display: inline-flex; border-radius: 999px; background: var(--panel-3); padding: 3px; }
+.bg-seg button { padding: 4px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--text-2); background: none; }
+.bg-seg button[aria-pressed="true"] { background: var(--text); color: var(--bg, #000); }
+.pr-bg-row { display: flex; align-items: center; gap: 12px; }
+.pr-bg-current { width: 96px; flex: none; }
+.pr-bg-name { font-size: 13.5px; color: var(--text); min-width: 0; }
+.pr-bg-pop {
+  position: absolute; z-index: 3; top: 56px; right: 16px; width: min(560px, calc(100vw - 32px)); max-height: 70vh; overflow-y: auto;
+  padding: 14px; border-radius: 12px; background: #181818; box-shadow: 0 12px 40px rgb(0 0 0 / .6), 0 0 0 1px #2a2a2a;
+}
+.pr-bg-pop[hidden] { display: none; }
+.pr-black-badge { background: var(--danger); color: #000; }
+.pr-current.pr-blacked { box-shadow: 0 0 0 3px var(--danger); opacity: .5; }
+.pr-top .btn[aria-pressed="true"] { background: var(--danger); color: #000; }
+
+/* ---- lyrics straight into a presentation (present/add-lyrics.js) ---- */
+dialog.pr-dlg.pr-lyrics-dlg { width: min(96vw, 920px); }
+.pr-lyrics-intro { margin: 0 0 14px; font-size: 13.5px; color: var(--text-2); }
+.pr-lyrics { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px; }
+.pr-lyrics .field { margin-bottom: 10px; }
+.pr-lyrics-text { min-height: 260px; font-family: inherit; line-height: 1.45; }
+.pr-lyrics-help { margin: 0; font-size: 12.5px; color: var(--text-3); line-height: 1.45; }
+.pr-lyrics-right { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pr-lyrics-preview { width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; box-shadow: 0 0 0 1px #2a2a2a; }
+.pr-lyrics-where { display: grid; gap: 6px; }
+.pr-lyrics-keep { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.4; cursor: pointer; }
+.pr-lyrics-keep input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); }
+@media (max-width: 720px) { .pr-lyrics { grid-template-columns: 1fr; } }
+
+/* ---- countdown (present/countdown.js) ---- */
+.stage-countdown { display: grid; justify-items: center; gap: .1em; }
+.stage-cd-label { font-size: .26em; font-weight: 600; letter-spacing: .02em; opacity: .9; }
+.stage-cd-time { font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: .01em; line-height: 1; }
+.pr-cd-pop { width: min(420px, calc(100vw - 32px)); display: grid; gap: 10px; }
+.pr-cd-note { margin: 0; font-size: 12.5px; color: var(--text-3); line-height: 1.45; }
+.pr-cd-mins { display: flex; flex-wrap: wrap; gap: 6px; }
+.pr-cd-pop .pr-end-btn { justify-self: start; }
+.pr-top .pr-cd-btn[aria-pressed="true"] { background: var(--accent); color: #000; }
+
+/* ---- the keys panel (?) ---- */
+.pr-keys {
+  position: absolute; z-index: 5; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(460px, calc(100vw - 32px)); max-height: 86vh; overflow-y: auto;
+  padding: 16px 18px; border-radius: 12px; background: #181818; color: var(--text); box-shadow: 0 12px 40px rgb(0 0 0 / .6), 0 0 0 1px #2a2a2a; cursor: default;
+}
+.pr-keys[hidden] { display: none; }
+.pr-keys-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.pr-keys-head h2 { margin: 0; font-size: 16px; }
+.pr-keys-list { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; align-items: center; }
+.pr-keys-list dt { display: flex; flex-wrap: wrap; gap: 4px; }
+.pr-keys-list dd { margin: 0; font-size: 13.5px; color: var(--text-2); }
+.pr-keys kbd { display: inline-block; min-width: 26px; padding: 2px 7px; border-radius: 6px; background: var(--panel-3); box-shadow: inset 0 -2px 0 rgb(0 0 0 / .4), 0 0 0 1px #333; font: 600 12px/1.6 inherit; text-align: center; }
+.pr-keys-note { margin: 12px 0 0; font-size: 12px; color: var(--text-3); line-height: 1.45; }
+.pr-help-btn { min-width: 32px; font-weight: 800; }

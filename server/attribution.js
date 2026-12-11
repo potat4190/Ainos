@@ -11,7 +11,11 @@
 // YouTube song, a church's own song, Ainos's own recordings) gets none.
 import { visibleTo, hymnalCredit } from './hymnals.js';
 
-export const COPYRIGHT_STATUSES = Object.freeze(['public_domain', 'committee_attributed', 'licensed', 'restricted']);
+// pending_permission: imported before its rights are cleared, so its words are
+// shown to catalog admins in admin mode only (server/hymnals.js cleared()),
+// until an admin sets another status.
+export const COPYRIGHT_STATUSES = Object.freeze(['public_domain', 'committee_attributed', 'licensed', 'restricted', 'pending_permission']);
+export const PENDING = 'pending_permission';
 export const HYMN_CATEGORIES = Object.freeze(['bhajan', 'korus', 'scripture']);
 /** The book a hymn in a hymnal file comes from, unless the file says otherwise. */
 export const DEFAULT_HYMNAL_SOURCE = 'Nepali Christiya Bhajan';
@@ -59,11 +63,12 @@ const SONG_COLUMNS = ['artist', 'public_domain', ...ATTRIBUTION_FIELDS].map((c) 
  * A song's credits for someone who belongs to these churches. Its book and
  * number come from a hymnal they may open: `prefer` (a hymnal id, e.g. the
  * hymnbook page being read) first, then by name. null for an unknown song.
+ * admin: a catalog admin in admin mode, who may open hymnals awaiting permission.
  */
-export async function songAttribution(store, songId, orgIds, { prefer = null } = {}) {
+export async function songAttribution(store, songId, orgIds, { prefer = null, admin = false } = {}) {
   const row = await store.get(`SELECT ${SONG_COLUMNS} FROM songs s WHERE s.id = ?`, [songId]);
   if (!row) return null;
-  const v = visibleTo(orgIds);
+  const v = visibleTo(orgIds, { admin });
   const entry = await store.get(`SELECT e.hymnal_id, e.number, h.name, h.credit, h.license, h.license_url
     FROM hymnal_entries e JOIN hymnals h ON h.id = e.hymnal_id
     WHERE e.song_id = ? AND ${v.sql}

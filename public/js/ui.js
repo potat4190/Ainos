@@ -219,7 +219,7 @@ export function promptDialog({ title, fields, submitLabel = t('save') }) {
  * Resolves to what onSubmit returned (or the values), or null if cancelled.
  * A field is { name, label, type (text, password, textarea, select), value,
  * options, max, min, required, autocomplete, placeholder, help, lang }; a
- * password is never trimmed.
+ * password is never trimmed; a checkbox gives true or false.
  */
 export function formDialog({ title, intro, fields = [], submitLabel = t('save'), danger = false, wide = false, onSubmit }) {
   return new Promise((resolve) => {
@@ -231,11 +231,13 @@ export function formDialog({ title, intro, fields = [], submitLabel = t('save'),
       let input;
       if (f.type === 'select') input = h('select', common, f.options.map(([v, label]) => h('option', { value: v, selected: String(v) === String(f.value ?? '') }, label)));
       else if (f.type === 'textarea') input = h('textarea', { ...text, rows: f.rows });
+      else if (f.type === 'checkbox') input = h('input', { ...common, type: 'checkbox', checked: !!f.value });
       else input = h('input', { ...text, type: f.type || 'text' });
-      if (f.type !== 'select') input.value = f.value ?? '';
+      if (f.type !== 'select' && f.type !== 'checkbox') input.value = f.value ?? '';
       inputs[f.name] = input;
       const help = f.help ? h('span', { class: 'muted small field-help', id: `fd-${f.name}-help` }, f.help) : null;
       if (help) input.setAttribute('aria-describedby', help.id);
+      if (f.type === 'checkbox') return h('div', { class: 'field field-check' }, h('label', {}, input, h('span', {}, f.label)), help);
       return h('label', { class: 'field' }, f.label, input, help);
     });
     const cancel = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, t('cancel'));
@@ -258,7 +260,7 @@ export function formDialog({ title, intro, fields = [], submitLabel = t('save'),
     form.addEventListener('submit', async (e) => {
       e.preventDefault(); // the page's CSP has form-action 'self'; nothing is ever posted by the browser itself
       if (saving) return;
-      const values = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.type === 'password' ? el.value : el.value.trim()]));
+      const values = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.type === 'checkbox' ? el.checked : el.type === 'password' ? el.value : el.value.trim()]));
       error.textContent = '';
       submit.disabled = cancel.disabled = true;
       saving = save(values);

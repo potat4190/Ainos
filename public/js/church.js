@@ -11,6 +11,9 @@ import { songsCard } from './church-songs.js';
 import { parseReference, referenceName } from './bible-ref.js';
 import { parseHymnNumber } from './hymn-number.js';
 import { openPresentDialog } from './present/present.js';
+import { bgPicker, bgPreview, styleName as describeStyle } from './present/bg-picker.js';
+import { addLyricsDialog, lyricsItem } from './present/add-lyrics.js';
+import { orderRows, orderText } from './order-text.js';
 import { forgetSyncTargets } from './tapsync.js';
 import { getScript, scriptSwitch, creditLine } from './hymnbook.js';
 import { romanize, hasDevanagari, SCRIPTS } from './translit.js';
@@ -57,18 +60,22 @@ export async function onStart(app) {
  * Pick a song (global hymns + this church's songs), or a hymn from a hymnbook
  * by number or title with the script its words show in on the slides (spec 5.8).
  * onPick({ id, title, script }): script is null for a song picked from the list.
+ * onCancel(): the dialog closed without a pick.
  */
-async function pickSong(org, onPick) {
+async function pickSong(org, onPick, { onCancel = null } = {}) {
   const [songs, hymnals] = await Promise.all([
     api.get(orgUrl(org.id, '/songs')),
     api.get(orgUrl(org.id, '/hymnals')).catch(() => []),
   ]);
   let dlg;
-  const pick = (s) => { dlg.close(); onPick(s); };
+  let picked = false;
+  const pick = (s) => { picked = true; dlg.close(); onPick(s); };
+  const watch = () => { if (onCancel) dlg.addEventListener('close', () => { if (!picked) onCancel(); }); };
   const songsPane = songList(songs, (s) => pick({ id: s.id, title: s.title, script: null }));
   const intro = h('p', { class: 'muted small ch-modal-intro' }, t('chPickSongSub'));
   if (!hymnals.length) {
     dlg = openDialog({ title: t('chAddSong'), body: [intro, songsPane.el] });
+    watch();
     songsPane.focus();
     return;
   }
@@ -101,6 +108,7 @@ async function pickSong(org, onPick) {
   });
   songsPane.el.prepend(intro);
   dlg = openDialog({ title: t('chAddSong'), body: [tablist, bookPane.el, songsPane.el] });
+  watch();
   show('hymnbook');
 }
 
@@ -276,8 +284,96 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
   presentBtn?.addEventListener('click', safely(async () => {
     if (!setlist.items.length) { toast(t('chNothingToPresent')); return; }
     const deck = await api.get(orgUrl(org.id, `/setlists/${enc(setlist.id)}/slides`));
-    openPresentDialog({ title: deck.setlist.name, items: deck.items });
+    // A background picked in the Present dialog, or changed live, is saved with the setlist (quietly: a toast would show on the projector).
+    openPresentDialog({ title: deck.setlist.name, items: deck.items, style: deck.style }, { onStyle: can('setlist.edit') ? (style) => saveStyle(style, { quiet: true }) : null, onKeepLyrics: keepLyrics, onPickSong: pickSongLive });
   }));
+
+  // Lyrics added during a presentation, kept: one of the church's songs, put in this setlist
+  // after the item that was showing (or at the end). Only for those who may edit both.
+  // afterItemIds: the presentation's items from the one showing backwards; the first this
+  // setlist knows is the place (lyrics added live and not kept aren't in it). liveId: the
+  // presentation's id for the added item, so lyrics added after it go after it here too.
+  // memo: one dialog's; a retry after a failure reuses the song (and place) already saved.
+  const keepLyrics = can('song.edit') && can('setlist.edit') ? async ({ title, text, afterItemIds = [], liveId = null, memo = {} }) => {
+    try {
+      const key = `${title}\n${text}`;
+      if (memo.key !== key) Object.assign(memo, { key, songId: null, itemId: null });
+      memo.songId ||= (await api.post(orgUrl(org.id, '/songs'), { title, text, language: hasDevanagari(text) ? 'ne' : org.default_language })).id;
+      if (!memo.itemId) {
+        // The setlist as it is now (another page may have changed it), keeping a background still being saved.
+        const fresh = await api.get(orgUrl(org.id, `/setlists/${enc(setlist.id)}`));
+        if (styleTimer) fresh.style = setlist.style;
+        setlist = fresh;
+        const placed = setlist.items.find((x) => x.song_id === memo.songId); // an earlier try got this far
+        if (placed) memo.itemId = placed.id;
+        else {
+          const items = [...setlist.items];
+          let i = -1;
+          for (const a of afterItemIds) {
+            const id = idNow.has(a) ? idNow.get(a) : a;
+            i = id ? items.findIndex((x) => x.id === id) : -1;
+            if (i >= 0) break;
+          }
+          const at = i >= 0 ? i + 1 : items.length;
+          items.splice(at, 0, { kind: 'song', song_id: memo.songId });
+          await save(items);
+          memo.itemId = setlist.items.find((x) => x.song_id === memo.songId)?.id || null;
+        }
+      }
+      if (liveId && memo.itemId) idNow.set(liveId, memo.itemId);
+    } catch (err) { throw new Error(errorText(err)); }
+  } : null;
+  // "Add song" while presenting: the same picker (hymn numbers too), that song's slides for this church.
+  const pickSongLive = () => new Promise((resolve, reject) => {
+    pickSong(org, (s) => {
+      api.get(orgUrl(org.id, `/songs/${enc(s.id)}/slides${s.script ? `?script=${enc(s.script)}` : ''}`))
+        .then(({ item }) => resolve(item), (err) => reject(new Error(errorText(err))));
+    }, { onCancel: () => resolve(null) }).catch((err) => reject(new Error(errorText(err))));
+  });
+  // Words that aren't in any song yet, straight onto the screen: paste, then the Present dialog.
+  const presentLyrics = () => {
+    const memo = {}; // this dialog's (see keepLyrics)
+    addLyricsDialog({
+      heading: t('prPresentLyricsTitle'), place: false, style: setlist.style, submitLabel: t('prPresentLyricsNext'),
+      keepLabel: keepLyrics ? t('prLyricsKeep') : null,
+      onAdd: async ({ title, text, keep }) => {
+        const item = lyricsItem(title, text, `lyrics-${Date.now().toString(36)}`);
+        if (keep) await keepLyrics({ title: item.title, text, liveId: item.id, memo });
+        setTimeout(() => openPresentDialog({ title: item.title, items: [item], style: setlist.style }, { onKeepLyrics: keepLyrics, onPickSong: pickSongLive }), 0);
+        return true;
+      },
+    });
+  };
+  const lyricsBtn = can('projection.run') ? h('button', { type: 'button', class: 'btn btn-ghost ch-present-lyrics', onclick: presentLyrics }, icon('plus'), t('prPresentLyrics')) : null;
+
+  // The slides' background, saved with the setlist. Changes come quickly from a picker, so the save waits for a pause.
+  let styleTimer = 0;
+  const saveStyle = (style, { quiet = false } = {}) => {
+    setlist.style = style;
+    if (slides) slides.style = style;
+    renderStrip();
+    showStyle();
+    clearTimeout(styleTimer);
+    const mine = setTimeout(async () => {
+      try {
+        await api.patch(orgUrl(org.id, `/setlists/${enc(setlist.id)}`), { style });
+        if (!quiet) toast(t('prBgSaved'));
+      } catch (err) { toast(errorText(err), { error: true }); }
+      if (styleTimer === mine) styleTimer = 0; // a newer choice made during the save is still on its way
+    }, 700);
+    styleTimer = mine;
+  };
+  const styleSwatch = h('span', { class: 'ch-bg-swatch' });
+  const styleName = h('span', { class: 'ch-bg-name' });
+  const showStyle = () => {
+    clear(styleSwatch).append(bgPreview(setlist.style));
+    styleName.textContent = describeStyle(setlist.style);
+  };
+  const styleBtn = can('setlist.edit') ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => {
+    const picker = bgPicker(setlist.style, (style) => saveStyle(style));
+    openDialog({ title: t('prBackground'), body: picker.el, wide: true });
+  } }, t('prBgChange')) : null;
+  const styleRow = h('div', { class: 'ch-bg-row' }, h('span', { class: 'ch-bg-label' }, t('prBackground')), styleSwatch, styleName, styleBtn);
   const nameEl = h('strong', {});
   const dateEl = h('span', {});
   const sundayEl = h('span', { class: 'ch-pill', hidden: true }, t('chThisSunday'));
@@ -288,15 +384,25 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
       h('h1', { class: 'ch-name' }, org.name),
       h('div', { class: 'ch-date' }, sundayEl, nameEl, h('span', { class: 'ch-dot' }, '·'), dateEl),
       summary),
-    presentBtn);
+    h('div', { class: 'ch-head-btns' }, lyricsBtn, presentBtn));
 
   const list = h('ol', { class: 'ch-list' });
   const strip = h('div', { class: 'ch-strip' });
   const stripCount = h('span', { class: 'ch-count' });
 
   // Every change replaces the whole item list on the server, which answers with the saved setlist.
+  // The items come back in the order sent but with new ids; idNow follows an id a running
+  // presentation knows (its deck was fetched before) to the item's id now.
+  const idNow = new Map();
   const save = async (items) => {
-    setlist = await api.put(orgUrl(org.id, `/setlists/${enc(setlist.id)}/items`), { items: items.map(itemBody) });
+    const next = await api.put(orgUrl(org.id, `/setlists/${enc(setlist.id)}/items`), { items: items.map(itemBody) });
+    if (styleTimer) next.style = setlist.style; // a background chosen a moment ago is still on its way
+    setlist = next;
+    if (setlist.items.length === items.length) {
+      const next = new Map(items.map((x, j) => [x.id, setlist.items[j].id]).filter(([a]) => a));
+      for (const [k, v] of idNow) idNow.set(k, next.get(v) ?? null);
+      for (const [a, b] of next) if (!idNow.has(a)) idNow.set(a, b);
+    } else idNow.clear();
     await refresh();
   };
   const add = async (item, label) => {
@@ -377,8 +483,14 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     }
     setlist.items.forEach((item, i) => list.append(row(item, i, counts.get(item.id) || 0)));
 
+    renderStrip();
+    showStyle();
+  }
+
+  function renderStrip() {
     clear(strip);
     let n = 0;
+    const style = setlist.style;
     (slides?.items || []).forEach((item, i) => {
       if (!item.slides.length) return;
       strip.append(h('div', { class: 'ch-group' },
@@ -386,6 +498,7 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
         creditLine(item.credit, 'ch-credit'),
         h('div', { class: 'ch-thumbs' }, item.slides.map((s) => slideThumb(s, ++n, {
           kind: item.kind, caption: item.kind === 'song' ? sectionName(s.label) : t(KIND_LABEL[item.kind]),
+          style: item.kind === 'blank' ? null : style,
         })))));
     });
     stripCount.textContent = n ? num(n) : '';
@@ -410,13 +523,47 @@ async function renderEditor(el, { org, orgs, setlistId, setlists, app, onChurchC
     await refresh();
   }) }, t('chEdit')) : null;
 
+  // The order of service for the band: copied as text for a chat, or printed. Titles only.
+  const copyOrder = async () => {
+    const text = orderText(setlist, { church: org.name, date: fmtDate(setlist.service_date) });
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t('chCopiedOrder'));
+    } catch {
+      const area = h('textarea', { class: 'ch-order-text', readonly: true, rows: String(Math.min(16, text.split('\n').length + 1)), 'aria-label': t('chCopyOrderTitle') });
+      area.value = text;
+      openDialog({ title: t('chCopyOrderTitle'), body: [h('p', { class: 'muted small' }, t('chCopyOrderHelp')), area] });
+      area.select();
+    }
+  };
+  let printDone = null;
+  const printOrder = () => {
+    document.querySelector('body > .ch-print')?.remove();
+    if (printDone) window.removeEventListener('afterprint', printDone); // a print the browser never reported back
+    const sheet = h('section', { class: 'ch-print' },
+      h('h1', {}, setlist.name),
+      h('p', { class: 'ch-print-sub' }, [org.name, fmtDate(setlist.service_date)].filter(Boolean).join(' · ')),
+      h('ol', {}, orderRows(setlist).map((r) => h('li', {}, h('span', { class: 'ch-print-title' }, r.title), r.detail ? h('span', { class: 'ch-print-detail' }, r.detail) : null))));
+    const done = () => { sheet.remove(); document.body.classList.remove('ch-printing'); printDone = null; };
+    printDone = done;
+    window.addEventListener('afterprint', done, { once: true });
+    document.body.append(sheet);
+    document.body.classList.add('ch-printing');
+    window.print();
+  };
+  const shareBtns = h('div', { class: 'ch-card-btns' },
+    h('button', { type: 'button', class: 'btn btn-ghost btn-sm', title: t('chCopyOrderHint'), onclick: safely(copyOrder) }, t('chCopyOrder')),
+    h('button', { type: 'button', class: 'btn btn-ghost btn-sm', title: t('chPrintOrderHint'), onclick: printOrder }, t('chPrintOrder')),
+    editBtn);
+
   const setlistCard = h('section', { class: 'ch-card' },
     h('div', { class: 'ch-card-head' },
       h('div', {}, h('h2', {}, t('chSetlistTitle')), h('p', { class: 'muted small' }, can('setlist.edit') ? t('chSetlistSub') : '')),
-      editBtn),
+      shareBtns),
     list, addBar);
   const slidesCard = can('projection.run') ? h('section', { class: 'ch-card' },
     h('div', { class: 'ch-card-head' }, h('div', {}, h('h2', {}, t('chSlidesTitle'), ' ', stripCount), h('p', { class: 'muted small' }, t('chSlidesSub')))),
+    styleRow,
     strip) : null;
 
   el.append(h('div', { class: 'church' }, rolePreview(org, app), header, setlistCard, slidesCard, setlistsCard({ org, setlists, current: setlist.id, app }), ...churchCards(org, app)));

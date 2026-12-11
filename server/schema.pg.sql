@@ -27,13 +27,17 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at BIGINT NOT NULL,
   expires_at BIGINT NOT NULL,
-  demo_role  TEXT  -- the church demo's "Viewing as" role, for this session only (spec 5.7)
+  demo_role  TEXT, -- the church demo's "Viewing as" role, for this session only (spec 5.7)
+  admin_verified_at BIGINT -- when a catalog admin last re-entered their password here (server/admin.js admin mode)
 );
 CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'sessions' AND column_name = 'demo_role') THEN
     ALTER TABLE sessions ADD COLUMN demo_role TEXT;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'sessions' AND column_name = 'admin_verified_at') THEN
+    ALTER TABLE sessions ADD COLUMN admin_verified_at BIGINT;
   END IF;
 END $$;
 
@@ -243,7 +247,7 @@ CREATE TABLE IF NOT EXISTS songs (
   category            TEXT,  -- bhajan, korus or scripture
   lyricist            TEXT,
   translator          TEXT,
-  copyright_status    TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted')),
+  copyright_status    TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted', 'pending_permission')),
   copyright_holder    TEXT,
   scripture_reference TEXT   -- e.g. "Matt. 6:9-13" or "मत्ती ६:९-१३"
 );
@@ -261,7 +265,21 @@ BEGIN
     END IF;
   END LOOP;
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'songs' AND column_name = 'copyright_status') THEN
-    ALTER TABLE songs ADD COLUMN copyright_status TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted'));
+    ALTER TABLE songs ADD COLUMN copyright_status TEXT CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted', 'pending_permission'));
+  END IF;
+END $$;
+-- pending_permission (admin-only until cleared) joined the statuses: a check
+-- without it is dropped and the current one added, once.
+DO $$
+DECLARE c RECORD;
+BEGIN
+  FOR c IN SELECT conname FROM pg_constraint
+    WHERE conrelid = 'songs'::regclass AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%copyright_status%' AND pg_get_constraintdef(oid) NOT LIKE '%pending_permission%' LOOP
+    EXECUTE format('ALTER TABLE songs DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'songs'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%copyright_status%') THEN
+    ALTER TABLE songs ADD CONSTRAINT songs_copyright_status_check CHECK (copyright_status IN ('public_domain', 'committee_attributed', 'licensed', 'restricted', 'pending_permission'));
   END IF;
 END $$;
 
@@ -511,6 +529,7 @@ CREATE TABLE IF NOT EXISTS setlists (
   org_id       TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   name         TEXT NOT NULL,
   service_date TEXT,
+  slide_style  TEXT,  -- the slides' background as JSON { bg, dim } (public/js/backgrounds.js); NULL = plain black
   created_by   BIGINT,
   updated_at   BIGINT NOT NULL
 );
@@ -528,6 +547,13 @@ CREATE TABLE IF NOT EXISTS setlist_items (
   script         TEXT CHECK (script IN ('devanagari', 'roman', 'both')),  -- a Nepali song's words: Devanagari, Roman letters or both; NULL = as written
   UNIQUE (setlist_id, position)
 );
+-- A setlist's slides can have a background (a colour or a photograph).
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'setlists' AND column_name = 'slide_style') THEN
+    ALTER TABLE setlists ADD COLUMN slide_style TEXT;
+  END IF;
+END $$;
 -- A Nepali song in a setlist is projected in Devanagari, Roman letters or both.
 DO $$
 BEGIN

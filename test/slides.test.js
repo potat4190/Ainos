@@ -55,3 +55,31 @@ test('missing timings: the earliest timed line of the slide, else no startMs', (
   const s = toSlides(sections, ['V1', 'C', 'C'], { maxLines: 2, timings });
   assert.deepEqual(s.map((x) => x.startMs), [1500, 3500, 5000, undefined], 'the second chorus pass was not recorded');
 });
+
+// Lyrics added straight into a presentation (owner's request, 2026-12-10) split in the
+// browser with the very same code as the server's slides.
+test('lyrics pasted into a presentation become a song item split like the server splits a song', async () => {
+  const shared = await import('../public/js/slides.js');
+  assert.equal(shared.toSlides, toSlides, 'server/slides.js re-exports the browser module');
+  const { lyricsItem, lyricsTitle } = shared;
+  const text = 'Verse 1\nAmazing grace, how sweet the sound\nThat saved a wretch like me\nI once was lost, but now am found\nWas blind, but now I see\nT’was grace that taught my heart to fear\n\nChorus\nPraise the Lord\n\nVerse 2\nThrough many dangers\n\nChorus';
+  const item = lyricsItem('', text, 'live-1');
+  assert.deepEqual(Object.keys(item).sort(), ['hasTimings', 'id', 'kind', 'slides', 'source', 'title']);
+  assert.equal(item.id, 'live-1');
+  assert.equal(item.kind, 'song');
+  assert.equal(item.source, null);
+  assert.equal(item.hasTimings, false);
+  assert.equal(item.title, 'Amazing grace, how sweet the sound', 'no title typed: the first line');
+  assert.deepEqual(item.slides.map((s) => [s.label, s.lines.length]), [['V1', 3], ['V1', 2], ['C', 1], ['V2', 1], ['C', 1]], 'arrangement order, 5 lines → 3 + 2');
+  assert.deepEqual(item.slides.map((s) => Object.keys(s).sort()), item.slides.map(() => ['id', 'label', 'lines']));
+  assert.equal(new Set(item.slides.map((s) => s.id)).size, item.slides.length, 'slide ids are unique');
+  assert.equal(lyricsItem('  Amazing Grace  ', text, 'x').title, 'Amazing Grace');
+  assert.equal(lyricsTitle('x'.repeat(500), '').length, 120);
+  assert.equal(lyricsTitle('', '\n\n'), '');
+  assert.deepEqual(lyricsItem('', '', 'e').slides, []);
+  assert.deepEqual(lyricsItem('t', '   \n\n  ', 'e').slides, []);
+  // Words beyond a church song's limit are cut, never thrown on.
+  assert.ok(lyricsItem('', 'a line\n'.repeat(5000), 'big').slides.length > 0);
+  // Nepali words keep their script.
+  assert.deepEqual(lyricsItem('', 'येशू मेरो\nप्रभु हुनुहुन्छ', 'ne').slides[0].lines, ['येशू मेरो', 'प्रभु हुनुहुन्छ']);
+});

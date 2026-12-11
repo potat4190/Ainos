@@ -3,7 +3,7 @@
 import { toUri, fold, searchText, words } from './util.js';
 import { inList } from './store.js';
 import { THEMES } from './songs.js';
-import { songOpen } from './hymnals.js';
+import { songOpen, cleared } from './hymnals.js';
 
 const TRACK_SELECT = `
   SELECT t.id, t.title, t.track_no, t.duration_ms, t.genre, t.language, t.tempo, t.key, t.mode,
@@ -366,7 +366,8 @@ export class Catalog {
   /** Global songs by id, in order, each with its playable sources; songs with none are left out. */
   async songsByIds(ids, { limit = 8 } = {}) {
     if (!ids.length) return [];
-    const rows = await this.store.all(`SELECT id, title, artist, language FROM songs WHERE org_id IS NULL AND id IN (${inList(ids)})`, ids);
+    // Callers check songOpen too; never a song held back for its rights (pending_permission, restricted).
+    const rows = await this.store.all(`SELECT s.id, s.title, s.artist, s.language FROM songs s WHERE s.org_id IS NULL AND s.id IN (${inList(ids)}) AND ${cleared('s')}`, ids);
     const byId = new Map(rows.map((r) => [r.id, r]));
     const sources = await this.sourcesBySong(rows.map((r) => r.id));
     return ids.map((id) => byId.get(id)).filter((r) => r && sources.get(r.id).length).slice(0, limit)
@@ -381,7 +382,7 @@ export class Catalog {
   /** The themes that songs with a recording have, in the fixed order: [{ theme, songs }]. */
   async themes() {
     const rows = await this.store.all(`SELECT t.theme, COUNT(*) AS n FROM song_themes t JOIN songs s ON s.id = t.song_id
-      WHERE s.org_id IS NULL AND EXISTS (SELECT 1 FROM song_sources x WHERE x.song_id = s.id AND x.available = 1) GROUP BY t.theme`);
+      WHERE s.org_id IS NULL AND ${cleared('s')} AND EXISTS (SELECT 1 FROM song_sources x WHERE x.song_id = s.id AND x.available = 1) GROUP BY t.theme`);
     const counts = new Map(rows.map((r) => [r.theme, Number(r.n)]));
     return THEMES.filter((theme) => counts.has(theme)).map((theme) => ({ theme, songs: counts.get(theme) }));
   }
