@@ -223,6 +223,7 @@ function newSessionId() {
 }
 
 const audienceUrl = (sessionId) => `/present.html#${encodeURIComponent(sessionId)}`;
+const stageUrl = (sessionId) => `/present.html?view=stage#${encodeURIComponent(sessionId)}`;
 
 /** Move the audience window to another screen with the Window Management API, if allowed. */
 async function placeWindow(win) {
@@ -368,6 +369,7 @@ class Session {
         this.deckTitle ? h('span', { class: 'pr-deck-title' }, this.deckTitle) : null,
         h('span', { class: `pr-badge${this.mode === 'auto' ? ' pr-badge-auto' : ''}` }, this.mode === 'auto' ? t('prAutoBadge') : t('prManualBadge')),
         this.audStatus, this.reopenBtn, this.blackBadge,
+        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', title: t('prStageHint'), onclick: () => this.openStage() }, t('prStageDisplay')),
         h('span', { class: 'pr-spacer' }),
         songBtn, lyricsBtn, this.cdBtn, this.bgBtn, this.blackBtn, this.helpBtn,
         h('span', { class: 'pr-time' }, icon('clock'), this.clock),
@@ -685,6 +687,12 @@ class Session {
     this.post({ type: 'deck', slides, index: this.index, placed: this.placed, style: this.style, black: this.black, countdown: this.countdown });
   }
   setPlaced(placed) { this.placed = placed; if (this.alive) this.sendDeck(); }
+
+  /** The stage display: another window on the same channel, for a monitor facing the band. */
+  openStage() {
+    const win = window.open(stageUrl(this.sessionId), `ainos-stage-${this.sessionId}`, POPUP_FEATURES);
+    if (!win) toast(t('prPopupBlocked'), { error: true });
+  }
 
   reopen() {
     const win = window.open(audienceUrl(this.sessionId), `ainos-audience-${this.sessionId}`, POPUP_FEATURES);

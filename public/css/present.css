@@ -136,6 +136,19 @@ body:has(.pr-overlay) .toasts { bottom: 24px; }
 }
 .pr-idle, .pr-idle * { cursor: none; }
 
+/* ---- the stage display (present.html?view=stage): this slide large, the next one below, the time ---- */
+.pr-stage-view { display: grid; grid-template-rows: auto 1fr 32%; }
+.pr-sv-top { display: flex; align-items: center; gap: 2vw; padding: 1.4vh 2.5vw; font-size: max(14px, 3.4vh); color: #bdbdbd; border-bottom: 1px solid #262626; }
+.pr-sv-state { font-weight: 700; color: #1ed760; }
+.pr-sv-state.off { color: #ff8a8a; }
+.pr-sv-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.pr-sv-clock { font-weight: 800; color: #fff; font-variant-numeric: tabular-nums; }
+.pr-sv-now { position: relative; min-height: 0; }
+.pr-sv-next-wrap { position: relative; min-height: 0; border-top: 2px solid #333; }
+.pr-sv-next { position: absolute; inset: 0; }
+.pr-sv-next .stage-text, .pr-sv-next .stage-foot { color: #9d9d9d; }
+.pr-sv-next-label { position: absolute; z-index: 2; left: 2.5vw; top: 1vh; font-size: max(12px, 2.4vh); font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #6f6f6f; }
+
 /* A tap-synced YouTube song in automatic mode: YouTube's player, always visible (spec 6.5). */
 .pr-yt { border-radius: 10px; overflow: hidden; background: #000; }
 .pr-yt[hidden] { display: none; }
